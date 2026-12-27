@@ -1,0 +1,27 @@
+name: Sync politics
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-politics.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Copy game files from the download site
+        run: |
+          set -e
+          curl -fsSL -o /tmp/src.zip "https://ashfall-download-3di3wq-preview.freebuff.site/Ashfall-source.zip"
+          unzip -q -o /tmp/src.zip -d /tmp/pkg
+          cp -r /tmp/pkg/Ashfall-source/src/. src/
+          cp /tmp/pkg/Ashfall-source/index.html index.html
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src index.html
+          git commit -m "Add the town hall politics overhaul" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin HEAD:refs/heads/politics-overhaul --force
