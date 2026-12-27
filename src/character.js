@@ -1,5 +1,6 @@
-import * as THREE from 'three';
-import { limbGeo, latheGeo, ellipsoidGeo, mat, clamp, lerp, TAU } from './lib.js';
+import * as THREE from '../vendor/three.module.js';
+import { limbGeo, latheGeo, ellipsoidGeo, domeGeo, ringGeo, mat, clamp, lerp, TAU } from './lib.js';
+import { bakeRig, bakeGroup } from './gfx.js';
 
 /**
  * Builds a smooth, articulated humanoid.
@@ -46,19 +47,18 @@ export function createHumanoid(cfg = {}) {
   const chestProfile = female
     ? [[0, 0], [0.138, 0.02], [0.152, 0.10], [0.145, 0.18], [0.158, 0.29], [0.175, 0.38], [0.165, 0.44], [0.135, 0.48], [0.085, 0.505], [0, 0.51]]
     : [[0, 0], [0.148, 0.02], [0.166, 0.10], [0.16, 0.18], [0.176, 0.28], [0.196, 0.37], [0.19, 0.43], [0.155, 0.475], [0.09, 0.505], [0, 0.51]];
-  const chestGeo = latheGeo(chestProfile, 22, 0.66);
-  chestGeo.scale(build, 1, 1);
+  const chestGeo = latheGeo(chestProfile, 22, 0.66, build);
   const chest = new THREE.Mesh(chestGeo, M.shirt);
   chest.castShadow = true;
   hips.add(chest);
 
   // shirt collar and belt
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.085 * build, 0.018, 8, 20), M.accent);
+  const collar = new THREE.Mesh(ringGeo(0.085 * build, 0.018, 8, 20), M.accent);
   collar.rotation.x = Math.PI / 2;
   collar.position.y = 0.5;
   hips.add(collar);
 
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.162 * build, 0.022, 8, 24), M.belt);
+  const belt = new THREE.Mesh(ringGeo(0.162 * build, 0.022, 8, 24), M.belt);
   belt.rotation.x = Math.PI / 2;
   belt.scale.z = 0.72;
   belt.position.y = 0.10;
@@ -140,7 +140,7 @@ export function createHumanoid(cfg = {}) {
   const hairstyle = cfg.hairstyle || (female ? 'long' : 'short');
   const hairGroup = new THREE.Group();
   head.add(hairGroup);
-  const capGeo = new THREE.SphereGeometry(0.122, 22, 16, 0, TAU, 0, 1.72);
+  const capGeo = domeGeo(0.122, 22, 16, 1.72);
   if (hairstyle !== 'bald') {
     const cap = new THREE.Mesh(capGeo, M.hair);
     cap.scale.set(1.0, 1.02, 1.0);
@@ -190,12 +190,12 @@ export function createHumanoid(cfg = {}) {
     crown.position.y = 0.19;
     head.add(brim, crown);
   } else if (cfg.hat === 'hood') {
-    const hood = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 14, 0, TAU, 0, 2.0), M.shirt);
+    const hood = new THREE.Mesh(domeGeo(0.155, 18, 14, 2.0), M.shirt);
     hood.position.y = 0.05;
     hood.scale.z = 1.1;
     head.add(hood);
   } else if (cfg.hat === 'cap') {
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.125, 20, 12, 0, TAU, 0, 1.25), M.pants);
+    const cap = new THREE.Mesh(domeGeo(0.125, 20, 12, 1.25), M.pants);
     cap.position.y = 0.07;
     head.add(cap);
   }
@@ -223,7 +223,7 @@ export function createHumanoid(cfg = {}) {
     elbow.add(hand);
 
     // rolled sleeve at the elbow
-    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.014, 6, 14), M.shirt);
+    const cuff = new THREE.Mesh(ringGeo(0.055, 0.014, 6, 14), M.shirt);
     cuff.rotation.x = Math.PI / 2;
     cuff.position.y = -0.265;
     elbow.add(cuff);
@@ -283,6 +283,13 @@ export function createHumanoid(cfg = {}) {
   }
 
   const scale = cfg.height || 1;
+  /* ---------------------------------------------------------- one mesh */
+  // Everything above melts into a single skinned mesh. Only the joints below stay alive.
+  const rig = bakeRig(root, [
+    hips, chest, head,
+    armL.shoulder, armL.elbow, armR.shoulder, armR.elbow,
+    legL.hip, legL.knee, legR.hip, legR.knee
+  ], { tall: 1.8, radius: 2.1 });
   root.scale.setScalar(scale);
 
   /* ---------------------------------------------------------- animation */
@@ -291,13 +298,16 @@ export function createHumanoid(cfg = {}) {
   let lean = 0;
   let crouch = 0;
   let headYaw = 0;
+  let last = null; // what this person was doing when nobody was looking
 
   const api = {
     root,
-    parts: { body, hips, head, chest, hair: hairGroup, armL, armR, legL, legR },
-    materials: M,
+    rig,
+    parts: { body, hips, head, chest, armL, armR, legL, legR },
     phase: 0,
     update(dt, st = {}) {
+      last = st;
+      if (!rig.awake) { t += dt; return; }
       const action = st.action || 'idle';
       const speed = st.speed || 0;
       const moving = st.moving !== undefined ? st.moving : speed > 0.15;
@@ -537,7 +547,8 @@ export function createHumanoid(cfg = {}) {
     }
   };
 
-  api.update(0.016, { action: 'idle', speed: 0 });
+  // Coming back into view: settle into the current pose at once, as if it had run all along.
+  rig.onWake = () => { for (let i = 0; i < 12; i++) api.update(0.05, last || undefined); };
   return api;
 }
 
@@ -555,12 +566,13 @@ export function createSword(material) {
   const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), material);
   pommel.position.y = -0.19;
   g.add(blade, tip, guard, grip, pommel);
-  g.rotation.set(0.35, 0, 0);
-  return g;
+  return bakeGroup(g);
 }
 
+const props = new Map();
 /** A hand prop for a given weapon id, for the townsfolk. */
 export function createWeaponProp(id) {
+  if (props.has(id)) return props.get(id).clone();
   const color = id === 'sword_wood' ? '#8a6034'
     : id === 'sword_gilt' ? '#e2bf74'
       : id === 'dagger' ? '#b9c2cc'
@@ -572,5 +584,6 @@ export function createWeaponProp(id) {
   });
   const g = createSword(m);
   if (id === 'dagger') g.scale.setScalar(0.62);
-  return g;
+  props.set(id, g);
+  return g.clone();
 }

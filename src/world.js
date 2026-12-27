@@ -1,14 +1,36 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import {
   TEX, mat, rand, randInt, pick, clamp, lerp, smoothstep, fbm, noise2,
-  ellipsoidGeo, rockGeo, cylGeo, latheGeo, TAU
+  ellipsoidGeo, rockGeo, cylGeo, latheGeo, leafGeo, TAU
 } from './lib.js';
+import {
+  bakeStatic, bakeGroup, buildTextureArray, registerLayer, setGlow, freeze, InstanceGroup, LightPool, SunShadow
+} from './gfx.js';
 
 export const MAP = { half: 430, townR: 122, wallR: 106, gateHalf: 0.13 };
 
 /* ------------------------------------------------------------- terrain */
+const GROUND = { size: 900, seg: 0, n: 0, h: null };
+
+/** Height of the ground. Reads the very triangles that are drawn, so feet meet the grass. */
 export function terrainHeight(x, z) {
+  const { size, seg, n, h } = GROUND;
+  if (!h) return shapeHeight(x, z);
+  const gx = clamp((x / size + 0.5) * seg, 0, seg - 0.0001);
+  const gz = clamp((z / size + 0.5) * seg, 0, seg - 0.0001);
+  const ix = Math.floor(gx), iz = Math.floor(gz);
+  const fx = gx - ix, fz = gz - iz;
+  const i = iz * n + ix;
+  const right = h[i + 1], below = h[i + n];
+  if (fx + fz <= 1) return h[i] + (right - h[i]) * fx + (below - h[i]) * fz;
+  const far = h[i + n + 1];
+  return far + (below - far) * (1 - fx) + (right - far) * (1 - fz);
+}
+
+/* The formula behind the hills: sampled once per grid point when the world is built. */
+function shapeHeight(x, z) {
   const d = Math.hypot(x, z);
+  if (d <= MAP.townR) return 0;
   let h = (fbm(x * 0.0032 + 11.2, z * 0.0032 + 4.7, 4) - 0.5) * 62;
   h += (fbm(x * 0.0105 + 2.3, z * 0.0105 + 7.1, 3) - 0.5) * 14;
   h += (fbm(x * 0.043, z * 0.043, 2) - 0.5) * 2.4;
@@ -23,8 +45,7 @@ export function groundNormalY(x, z) {
   const e = 1.2;
   const hx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
   const hz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
-  const n = new THREE.Vector3(-hx / (2 * e), 1, -hz / (2 * e)).normalize();
-  return n.y;
+  return 1 / Math.hypot(hx / (2 * e), 1, hz / (2 * e));
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -42,6 +63,7 @@ function stripedTexture(a = '#9b3f38', b = '#e8ddc4') {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
+  registerLayer(t);
   return t;
 }
 function signTexture(text, sub = '') {
@@ -71,6 +93,13 @@ function signTexture(text, sub = '') {
   return t;
 }
 
+/* The colours of the sky through the day. */
+const SKY = {
+  dayTop: new THREE.Color('#3d76b4'), dayBottom: new THREE.Color('#c2d6dd'),
+  nightTop: new THREE.Color('#050a16'), nightBottom: new THREE.Color('#111d2e'),
+  duskTop: new THREE.Color('#304a72'), duskBottom: new THREE.Color('#d58a56')
+};
+
 /* ------------------------------------------------------------- World */
 export class World {
   constructor(scene, opts = {}) {
@@ -80,7 +109,8 @@ export class World {
     this.day = 1;
     this.dayLength = 36;          // real seconds per game hour
     this.colliders = [];
-    this.windowMats = [];
+    this.glow = new Set();         // paints that light up at night
+    this.still = new THREE.Group(); // everything that never moves, until it is baked
     this.lampLights = [];
     this.buildings = [];
     this.nodes = [];
@@ -90,11 +120,11 @@ export class World {
     this.sun = null;
     this.moon = null;
     this.sky = null;
-    this._tmp = new THREE.Vector3();
+    this.sunDir = new THREE.Vector3();
     this.places = {};
     this.workYaws = {};
-    this.roadDirt = [];
 
+    this.lights = new LightPool(scene, this.low ? 4 : 7);
     this.buildSky();
     this.buildLights();
     this.buildTerrain();
@@ -104,6 +134,8 @@ export class World {
     this.buildResources();
     this.buildField();
     this.buildBanditCamp();
+    bakeStatic(scene, this.still, { glow: this.glow });
+    buildTextureArray();
   }
 
   /* A rough camp beyond the north-west wall. Defectors live here. */
@@ -138,6 +170,7 @@ export class World {
     const light = new THREE.PointLight(0xff8a3a, 2.2, 26, 2);
     light.position.set(0, fireY + 2.2, 0);
     g.add(light);
+    this.lights.adopt(light);
     for (let i = 0; i < 4; i++) {
       // crates ring the fire, clear of the flames and of the tents
       const ca = (i / 4) * Math.PI * 2 + rand(-0.35, 0.35);
@@ -156,7 +189,7 @@ export class World {
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.2), mat({ color: '#6a5236', roughness: 0.9 }));
     sign.position.set(0, postY + 2.6, -9);
     g.add(sign);
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 2.0, tag: 'campfire' });
     this.places.banditCamp = new THREE.Vector3(x, baseY, z);
   }
@@ -195,6 +228,8 @@ export class World {
     });
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(880, 32, 20), skyMat);
     this.sky.frustumCulled = false;
+    this.sky.renderOrder = 100; // last: only the pixels nothing else has covered
+    freeze(this.sky);
     this.scene.add(this.sky);
 
     // stars
@@ -218,7 +253,7 @@ export class World {
 
     this.sunDisc = new THREE.Mesh(
       new THREE.CircleGeometry(26, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfff0cc, fog: false })
+      new THREE.MeshBasicMaterial({ color: 0xfff0cc, fog: false, transparent: true })
     );
     this.sunDisc.renderOrder = 1;
     this.scene.add(this.sunDisc);
@@ -247,6 +282,7 @@ export class World {
     this.scene.add(this.sun);
     this.sun.target.position.set(0, 0, 0);
     this.scene.add(this.sun.target);
+    this.shadow = new SunShadow(this.sun, this.scene);
 
     this.fill = new THREE.DirectionalLight(0x8fa8c8, 0.34);
     this.fill.position.set(-60, 40, -40);
@@ -257,13 +293,20 @@ export class World {
 
   /* ---------------------------------------------------------- ground */
   buildTerrain() {
-    const size = 900;
-    const seg = 240;
-    const geo = new THREE.PlaneGeometry(size, size, seg, seg);
-    geo.rotateX(-Math.PI / 2);
+    const size = GROUND.size;
+    const seg = GROUND.seg = this.low ? 168 : 240; // squares along each side
+    const n = GROUND.n = seg + 1;
+    const step = size / seg;
+    const height = new Float32Array(n * n);
+    for (let iz = 0, i = 0; iz < n; iz++) {
+      for (let ix = 0; ix < n; ix++, i++) height[i] = shapeHeight(ix * step - size / 2, iz * step - size / 2);
+    }
+    GROUND.h = height; // from here on terrainHeight reads this grid
 
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
+    const pos = new Float32Array(n * n * 3);
+    const nor = new Float32Array(n * n * 3);
+    const uv = new Float32Array(n * n * 2);
+    const colors = new Float32Array(n * n * 3);
     const cGrassA = new THREE.Color('#7d9152');
     const cGrassB = new THREE.Color('#9aa965');
     const cDirt = new THREE.Color('#a08a6e');
@@ -272,19 +315,22 @@ export class World {
     const cSnow = new THREE.Color('#d9e2e6');
     const tmp = new THREE.Color();
 
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), z = pos.getZ(i);
-      const y = terrainHeight(x, z);
-      pos.setY(i, y);
-
-      const e = 1.6;
-      const hx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
-      const hz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
-      const slope = Math.hypot(hx, hz) / (2 * e);
+    for (let i = 0; i < n * n; i++) {
+      const ix = i % n, iz = (i / n) | 0;
+      const x = ix * step - size / 2, z = iz * step - size / 2;
+      const y = height[i];
+      const x0 = ix > 0 ? i - 1 : i, x1 = ix < seg ? i + 1 : i;
+      const z0 = iz > 0 ? i - n : i, z1 = iz < seg ? i + n : i;
+      const hx = (height[x1] - height[x0]) / ((x1 - x0) * step);
+      const hz = (height[z1] - height[z0]) / (((z1 - z0) / n) * step);
+      const slope = Math.hypot(hx, hz);
+      const len = Math.hypot(slope, 1);
       const d = Math.hypot(x, z);
+      pos.set([x, y, z], i * 3);
+      nor.set([-hx / len, 1 / len, -hz / len], i * 3);
+      uv.set([ix / seg, 1 - iz / seg], i * 2);
 
-      const n = fbm(x * 0.05, z * 0.05, 3);
-      tmp.copy(cGrassA).lerp(cGrassB, n);
+      tmp.copy(cGrassA).lerp(cGrassB, fbm(x * 0.05, z * 0.05, 3));
       const dark = smoothstep(0.45, 0.85, fbm(x * 0.018 + 3, z * 0.018 + 8, 2));
       tmp.lerp(cDark, dark * 0.55);
       tmp.lerp(cDirt, smoothstep(150, 100, d) * 0.5);
@@ -294,18 +340,50 @@ export class World {
       colors[i * 3 + 1] = tmp.g;
       colors[i * 3 + 2] = tmp.b;
     }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
+    const shared = {
+      position: new THREE.BufferAttribute(pos, 3),
+      normal: new THREE.BufferAttribute(nor, 3),
+      uv: new THREE.BufferAttribute(uv, 2),
+      color: new THREE.BufferAttribute(colors, 3)
+    };
 
     const grass = TEX.grass();
     grass.repeat.set(150, 150);
     const material = mat({
       vertexColors: true, map: grass, roughness: 1, metalness: 0
     });
-    const ground = new THREE.Mesh(geo, material);
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-    this.ground = ground;
+    // One set of vertices, cut into squares, so the land behind the camera is skipped.
+    const squares = 6, per = seg / squares;
+    for (let tz = 0; tz < squares; tz++) {
+      for (let tx = 0; tx < squares; tx++) {
+        const idx = new Uint16Array(per * per * 6);
+        let k = 0, lo = Infinity, hi = -Infinity;
+        // In narrow strips: the graphics chip then still remembers the corners of the row before.
+        const right = (tx + 1) * per;
+        for (let from = tx * per; from < right; from += 8) {
+          for (let iz = tz * per; iz < (tz + 1) * per; iz++) {
+            for (let ix = from; ix < Math.min(from + 8, right); ix++) {
+              const a = iz * n + ix, b = a + n, c = b + 1, e = a + 1;
+              idx[k++] = a; idx[k++] = b; idx[k++] = e;
+              idx[k++] = b; idx[k++] = c; idx[k++] = e;
+              lo = Math.min(lo, height[a], height[c]);
+              hi = Math.max(hi, height[a], height[c]);
+            }
+          }
+        }
+        const geo = new THREE.BufferGeometry();
+        for (const name in shared) geo.setAttribute(name, shared[name]);
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+        const w = per * step;
+        const mid = new THREE.Vector3((tx + 0.5) * w - size / 2, (lo + hi) / 2, (tz + 0.5) * w - size / 2);
+        geo.boundingSphere = new THREE.Sphere(mid, Math.hypot(w / 2, w / 2, (hi - lo) / 2) + step);
+        const ground = new THREE.Mesh(geo, material);
+        ground.receiveShadow = true;
+        ground.renderOrder = 10; // after the town, which hides much of it
+        freeze(ground);
+        this.scene.add(ground);
+      }
+    }
 
     // subtle grass tufts near town
     const blade = new THREE.BufferGeometry();
@@ -321,8 +399,7 @@ export class World {
     blade.computeVertexNormals();
     const tuftMat = mat({ color: '#6f9146', side: THREE.DoubleSide });
     const tuftCount = this.low ? 1100 : 2600;
-    const tufts = new THREE.InstancedMesh(blade, tuftMat, tuftCount);
-    tufts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.tufts = new InstanceGroup(this.scene, [{ geometry: blade, material: tuftMat, tint: true, receive: true }], tuftCount, this.low ? 75 : 120);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const s = new THREE.Vector3();
@@ -337,31 +414,32 @@ export class World {
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * TAU);
       s.setScalar(rand(0.22, 0.6));
       m.compose(p, q, s);
-      tufts.setMatrixAt(i, m);
       col.setHSL(0.25 + rand(-0.03, 0.03), 0.3, 0.16 + rand(0, 0.1));
-      tufts.setColorAt(i, col);
+      this.tufts.add(x, y, z, 0.6, [m], [col]);
     }
-    tufts.castShadow = false;
-    tufts.receiveShadow = true;
-    this.scene.add(tufts);
   }
 
   /* ---------------------------------------------------------- ground cover */
   buildTrees() {
     const trunkGeo = cylGeo(0.16, 0.34, 5.4, 7);
-    const foliageGeo = new THREE.IcosahedronGeometry(2.4, 1);
-    foliageGeo.scale(1, 0.86, 1);
-    const foliageGeo2 = new THREE.IcosahedronGeometry(1.5, 1);
+    const foliageGeo = leafGeo(2.4, 1, 0.86, 1);
+    const foliageGeo2 = leafGeo(1.5);
+    const plain = this.low ? 150 : 230; // from here on a tree is a few pixels wide
+    const reach = this.scene.fog.far;
 
     const trunkMat = mat({ map: TEX.bark(), color: '#b7a289', roughness: 0.95 });
     const leafMat = mat({ color: '#ffffff', roughness: 0.92 });
 
     const COUNT = this.low ? 620 : 1150;
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, COUNT);
-    const leaves = new THREE.InstancedMesh(foliageGeo, leafMat, COUNT);
-    const tops = new THREE.InstancedMesh(foliageGeo2, leafMat, COUNT);
+    this.trees = new InstanceGroup(this.scene, [
+      { geometry: trunkGeo, simple: new THREE.CylinderGeometry(0.16, 0.34, 5.4, 4, 1, true), material: trunkMat, cast: true },
+      { geometry: foliageGeo, simple: leafGeo(2.4, 1, 0.86, 1, 0), material: leafMat, tint: true, cast: true },
+      { geometry: foliageGeo2, simple: leafGeo(1.5, 1, 1, 1, 0), material: leafMat, tint: true, cast: true }
+    ], COUNT, reach, plain);
 
     const m = new THREE.Matrix4();
+    const mTrunk = new THREE.Matrix4(), mLeaves = new THREE.Matrix4(), mTop = new THREE.Matrix4();
+    const cTop = new THREE.Color();
     const q = new THREE.Quaternion();
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3();
@@ -388,37 +466,28 @@ export class World {
       q.setFromAxisAngle(up, rot);
       pos.set(x, y - 0.2, z);
       scl.set(s * rand(0.85, 1.15), s, s * rand(0.85, 1.15));
-      m.compose(pos, q, scl);
-      trunks.setMatrixAt(placed, m);
+      mTrunk.compose(pos, q, scl);
 
       pos.set(x, y + 4.6 * s, z);
       scl.set(s * rand(0.8, 1.25), s * rand(0.75, 1.1), s * rand(0.8, 1.25));
-      m.compose(pos, q, scl);
-      leaves.setMatrixAt(placed, m);
+      mLeaves.compose(pos, q, scl);
 
       pos.set(x + rand(-0.8, 0.8), y + 6.6 * s, z + rand(-0.8, 0.8));
       scl.setScalar(s * rand(0.7, 1.1));
-      m.compose(pos, q, scl);
-      tops.setMatrixAt(placed, m);
+      mTop.compose(pos, q, scl);
 
       const hue = rand(0.24, 0.3);
       color.setHSL(hue, rand(0.25, 0.45), rand(0.2, 0.36));
-      leaves.setColorAt(placed, color);
-      color.setHSL(hue, rand(0.25, 0.45), rand(0.16, 0.3));
-      tops.setColorAt(placed, color);
+      cTop.setHSL(hue, rand(0.25, 0.45), rand(0.16, 0.3));
+      this.trees.add(x, y + 4.1 * s, z, 4.8 * s, [mTrunk, mLeaves, mTop], [null, color, cTop]);
       placed++;
     }
-    trunks.count = leaves.count = tops.count = placed;
-    trunks.castShadow = leaves.castShadow = tops.castShadow = true;
-    trunks.receiveShadow = false;
-    this.scene.add(trunks, leaves, tops);
 
     // bushes
-    const bushGeo = new THREE.IcosahedronGeometry(0.9, 1);
-    bushGeo.scale(1.2, 0.8, 1.2);
+    const bushGeo = leafGeo(0.9, 1.2, 0.8, 1.2);
     const bushMat = mat({ color: '#ffffff', roughness: 0.95 });
     const bushCount = this.low ? 420 : 900;
-    const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
+    this.bushes = new InstanceGroup(this.scene, [{ geometry: bushGeo, simple: leafGeo(0.9, 1.2, 0.8, 1.2, 0), material: bushMat, tint: true, cast: true }], bushCount, Math.min(reach, this.low ? 270 : 420), plain * 0.8);
     let bp = 0, bg = 0;
     while (bp < bushCount && bg < 20000) {
       bg++;
@@ -433,19 +502,15 @@ export class World {
       q.setFromAxisAngle(up, Math.random() * TAU);
       scl.set(s * rand(0.8, 1.3), s, s * rand(0.8, 1.3));
       m.compose(pos, q, scl);
-      bushes.setMatrixAt(bp, m);
       color.setHSL(rand(0.22, 0.28), rand(0.25, 0.45), rand(0.18, 0.32));
-      bushes.setColorAt(bp, color);
+      this.bushes.add(pos.x, pos.y, pos.z, 1.5 * s, [m], [color]);
       bp++;
     }
-    bushes.count = bp;
-    bushes.castShadow = true;
-    this.scene.add(bushes);
 
     // scattered rocks
     const rockMat = mat({ map: TEX.stone(), color: '#9a958c', roughness: 0.95 });
     const rockCount = this.low ? 170 : 320;
-    const rock = new THREE.InstancedMesh(rockGeo(1.1, 1, 0.35), rockMat, rockCount);
+    this.rocks = new InstanceGroup(this.scene, [{ geometry: rockGeo(1.1, 1, 0.35), simple: rockGeo(1.2, 0, 0.35), material: rockMat, cast: true, receive: true }], rockCount, Math.min(reach, this.low ? 300 : 460), plain);
     let rp = 0, rg = 0;
     while (rp < rockCount && rg < 12000) {
       rg++;
@@ -458,13 +523,9 @@ export class World {
       q.setFromEuler(new THREE.Euler(rand(0, 0.4), random0(), rand(0, 0.4)));
       scl.set(s * rand(0.8, 1.4), s * rand(0.6, 1), s * rand(0.8, 1.4));
       m.compose(pos, q, scl);
-      rock.setMatrixAt(rp, m);
+      this.rocks.add(pos.x, pos.y, pos.z, 1.8 * s, [m]);
       rp++;
     }
-    rock.count = rp;
-    rock.castShadow = true;
-    rock.receiveShadow = true;
-    this.scene.add(rock);
   }
 
   /* ---------------------------------------------------------- roads */
@@ -483,7 +544,7 @@ export class World {
       road.rotation.z = -a + Math.PI / 2;
       road.position.set(Math.cos(a) * (20 + len / 2), 0.03, Math.sin(a) * (20 + len / 2));
       road.receiveShadow = true;
-      this.scene.add(road);
+      this.still.add(road);
 
       // dirt trail outside the wall
       const dtex = TEX.dirt().clone();
@@ -494,8 +555,7 @@ export class World {
       trail.rotation.x = -Math.PI / 2;
       trail.rotation.z = -a + Math.PI / 2;
       trail.position.set(Math.cos(a) * (107 + 64), 0.02, Math.sin(a) * (107 + 64));
-      this.scene.add(trail);
-      this.roadDirt.push({ a, mat: trail.material });
+      this.still.add(trail);
     }
   }
 
@@ -517,7 +577,7 @@ export class World {
     plaza.rotation.x = -Math.PI / 2;
     plaza.position.y = 0.04;
     plaza.receiveShadow = true;
-    this.scene.add(plaza);
+    this.still.add(plaza);
 
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(25, 0.35, 6, 80),
@@ -525,7 +585,7 @@ export class World {
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.12;
-    this.scene.add(ring);
+    this.still.add(ring);
 
     this.buildRoads();
     this.makeFountain();
@@ -607,6 +667,7 @@ export class World {
       const fireLight = new THREE.PointLight(0xff7a2a, 6, 20, 2);
       fireLight.position.set(-6.2, 2.2, -4.4);
       g.add(fireLight);
+      this.lights.adopt(fireLight);
       this.forgeLight = fireLight;
       const hood = new THREE.Mesh(
         latheGeo([[1.9, 0], [2.0, 1.6], [1.0, 3.0], [0.5, 4.2], [0.5, 5.4]], 16),
@@ -674,7 +735,7 @@ export class World {
         g.add(ore);
       }
 
-      this.scene.add(g);
+      this.still.add(g);
       // the shed is open at the front: block the back and side walls only
       for (const lx of [-7, 0, 7]) {
         this.colliders.push({
@@ -828,14 +889,14 @@ export class World {
       const x = Math.cos(a) * 21, z = Math.sin(a) * 21;
       const pole = new THREE.Mesh(cylGeo(0.08, 0.1, 6, 8), mat({ color: '#4a3a28' }));
       pole.position.set(x, 3, z);
-      this.scene.add(pole);
+      this.still.add(pole);
       const banner = new THREE.Mesh(
         new THREE.PlaneGeometry(1.6, 2.6, 1, 6),
         mat({ color: '#8a3a34', roughness: 0.9, side: THREE.DoubleSide })
       );
       banner.position.set(x + 0.9, 4.2, z);
       banner.rotation.y = -a;
-      this.scene.add(banner);
+      this.still.add(banner);
     }
   }
 
@@ -1006,7 +1067,7 @@ export class World {
     const winMat = mat({
       color: '#2a3138', emissive: '#ffb45a', emissiveIntensity: 0.05, roughness: 0.3, metalness: 0.1
     });
-    this.windowMats.push(winMat);
+    this.glow.add(winMat);
     const frameMat = mat({ map: wood, color: '#a5825a', roughness: 0.9 });
     const winPositions = open
       ? [[-w / 2 - 0.03, 0, Math.PI / 2], [w / 2 + 0.03, 0, Math.PI / 2]]
@@ -1086,7 +1147,7 @@ export class World {
       g.add(cap);
     }
 
-    this.scene.add(g);
+    this.still.add(g);
     if (open) {
       // Wall colliders follow the real walls, so the wide front opening stays walkable.
       const rot = o.rot, cs = Math.cos(rot), sn = Math.sin(rot);
@@ -1123,6 +1184,7 @@ export class World {
     g.add(mouth);
     const ovenLight = new THREE.PointLight(0xff8a3a, 2.6, 12, 2);
     add(ovenLight, -4.6, f + 1.8, -2.4);
+    this.lights.adopt(ovenLight);
     add(box(0.8, 5.2, 0.8, ovenStone), -4.6, f + 4.0, -5.2);
     // long work table in front of the baker
     add(box(4.2, 0.22, 1.7, woodT), 0, f + 1.1, 1.55);
@@ -1255,7 +1317,7 @@ export class World {
       thread.position.set(-0.92 + i * 0.142, 1.65, 0.12);
       g.add(thread);
     }
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 1.2, tag: 'loom' });
   }
 
@@ -1302,7 +1364,7 @@ export class World {
       g.add(arm);
     }
     this.fountainWater.position.y = 0.55;
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x: 0, z: 0, r: 3.1, tag: 'fountain' });
     this.places.fountain = new THREE.Vector3(0, 0, 3.6);
     this.places.plaza = new THREE.Vector3(0, 0, 10);
@@ -1338,7 +1400,7 @@ export class World {
       paper.rotation.z = rand(-0.12, 0.12);
       g.add(paper);
     }
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 1.4, tag: 'noticeboard' });
     this.places.noticeboard = new THREE.Vector3(x, 0, z + 2.0);
   }
@@ -1401,7 +1463,7 @@ export class World {
     sign.position.set(0, 4.5, 0.1);
     g.add(sign);
 
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 2.4, tag: 'stall' });
     this.stallGroup = g;
   }
@@ -1440,7 +1502,7 @@ export class World {
     flag.position.set(0.8, 21.2, 0);
     g.add(flag);
 
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 3.6, tag: 'tower' });
     this.building('tower', x, z, 0, 7, 7);
   }
@@ -1465,7 +1527,7 @@ export class World {
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 8), glowMat);
     bulb.position.set(0.8, 4.1, 0);
     g.add(bulb);
-    this.windowMats.push(glowMat);
+    this.glow.add(glowMat);
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.4, 8), post.material);
     cap.position.set(0.8, 4.65, 0);
     g.add(cap);
@@ -1473,9 +1535,10 @@ export class World {
       const light = new THREE.PointLight(0xffb45a, 0, 22, 2);
       light.position.set(0.8, 4.0, 0);
       g.add(light);
+      this.lights.adopt(light);
       this.lampLights.push(light);
     }
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 0.5, tag: 'lamp' });
   }
 
@@ -1498,7 +1561,7 @@ export class World {
       leg.position.set(s * 0.95, 0.28, 0);
       g.add(leg);
     }
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 1.0, tag: 'bench' });
     return g;
   }
@@ -1538,7 +1601,7 @@ export class World {
     handle.position.set(2.4, 1.0, 0);
     handle.rotation.z = 0.25;
     g.add(handle);
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 1.6, tag: 'cart' });
   }
 
@@ -1557,7 +1620,7 @@ export class World {
       hoop.position.set(bx, 0.78, bz);
       g.add(hoop);
     }
-    this.scene.add(g);
+    this.still.add(g);
     this.colliders.push({ x, z, r: 1.5, tag: 'barrels' });
   }
 
@@ -1610,7 +1673,7 @@ export class World {
         }));
         lantern.position.set(Math.cos(aa) * (R - 1.6), 5.6, Math.sin(aa) * (R - 1.6));
         g.add(lantern);
-        this.windowMats.push(lantern.material);
+        this.glow.add(lantern.material);
       }
       const arch = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.55, 8, 24, Math.PI), stoneMat);
       arch.position.set(px, 5.6, pz);
@@ -1619,7 +1682,7 @@ export class World {
       arch.scale.set(1, 0.85, 0.6);
       g.add(arch);
     }
-    this.scene.add(g);
+    this.still.add(g);
   }
 
   isGateAngle(a) {
@@ -1654,7 +1717,9 @@ export class World {
         g.add(post);
       }
     }
-    // rope between posts
+    // rope between posts: its own mesh, because it comes down when someone builds here
+    const ropeGroup = new THREE.Group();
+    ropeGroup.position.copy(g.position);
     const ropeMat = mat({ color: '#b9a077', roughness: 1 });
     const edges = [
       [[-10, -10], [10, -10]], [[-10, 10], [10, 10]],
@@ -1666,8 +1731,11 @@ export class World {
       rope.position.set((x1 + x2) / 2, 1.2, (z1 + z2) / 2);
       rope.rotation.z = Math.PI / 2;
       rope.rotation.y = -Math.atan2(z2 - z1, x2 - x1);
-      g.add(rope);
+      ropeGroup.add(rope);
     }
+    const ropes = bakeGroup(ropeGroup);
+    freeze(ropes);
+    this.scene.add(ropes);
 
     const tex = signTexture('FOR SALE', `${price} gold`);
     const signMat = new THREE.MeshBasicMaterial({ map: tex });
@@ -1678,13 +1746,13 @@ export class World {
     signPost.position.set(0, 1.0, 10.15);
     g.add(signPost);
 
-    this.scene.add(g);
+    this.still.add(g);
     return {
-      id: idx, name, x, z, price, group: g, signMat, signTex: tex,
+      id: idx, name, x, z, price, ropes, signMat,
       owner: null, building: null, built: null,
       setLabel(main, sub) {
+        this.signMat.map.dispose();
         this.signMat.map = signTexture(main, sub);
-        this.signMat.needsUpdate = true;
       }
     };
   }
@@ -1734,7 +1802,7 @@ export class World {
     const winMat = mat({
       color: '#2a3138', emissive: '#ffb45a', emissiveIntensity: 0.05, roughness: 0.3
     });
-    this.windowMats.push(winMat);
+    this.glow.add(winMat);
     for (const s of [-1, 1]) {
       const pane = box(1.1, 1.2, 0.08, winMat);
       pane.position.set(s * 2.5, 0.6 + h * 0.55, d / 2 + 0.02);
@@ -1744,14 +1812,11 @@ export class World {
     const board = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 1.5), new THREE.MeshBasicMaterial({ map: signTex }));
     board.position.set(0, 3.6, d / 2 + 0.35);
     g.add(board);
-    this.scene.add(g);
+    bakeStatic(this.scene, g, { glow: this.glow });
     this.building(type, plot.x, plot.z, rot, w, d);
     plot.built = type;
-    plot.group.children.forEach((c) => {
-      if (c.geometry && c.geometry.type === 'CylinderGeometry' && c.material && c.material.color && c.material.color.getHex() === 0xb9a077) c.visible = false;
-    });
+    plot.ropes.visible = false;
     plot.setLabel(label.toUpperCase(), type === 'shop' ? 'open for trade' : 'a new home');
-    return g;
   }
 
   /* ---------------------------------------------------------- field */
@@ -1803,7 +1868,7 @@ export class World {
     const rail = box(26, 0.1, 0.1, fenceMat);
     rail.position.set(0, 0.85, 9.4);
     g.add(rail);
-    this.scene.add(g);
+    this.still.add(g);
     this.places.field = new THREE.Vector3(x + 4, 0, z + 2);
   }
 
@@ -1892,9 +1957,11 @@ export class World {
           g.add(stump);
         }
 
-        this.scene.add(g);
+        const mesh = bakeGroup(g);
+        freeze(mesh);
+        this.scene.add(mesh);
         this.nodes.push({
-          type: t.type, group: g, pos: new THREE.Vector3(x, y, z),
+          type: t.type, group: mesh, pos: new THREE.Vector3(x, y, z),
           active: true, amount: randInt(t.amount[0], t.amount[1]), respawn: 0
         });
         placed++;
@@ -1914,8 +1981,9 @@ export class World {
     for (const c of this.colliders) {
       const dx = pos.x - c.x, dz = pos.z - c.z;
       const min = c.r + radius;
-      const d = Math.hypot(dx, dz);
-      if (d < min && d > 0.0001) {
+      const d2 = dx * dx + dz * dz;
+      if (d2 < min * min && d2 > 1e-8) {
+        const d = Math.sqrt(d2);
         const push = (min - d) / d;
         pos.x += dx * push;
         pos.z += dz * push;
@@ -1969,13 +2037,10 @@ export class World {
     // sun position and light
     const theta = ((this.hour - 6) / 12) * Math.PI;
     const elev = Math.sin(theta);
-    const sunDir = new THREE.Vector3(Math.cos(theta) * 0.85, Math.sin(theta), 0.42).normalize();
-
+    const sunDir = this.sunDir.set(Math.cos(theta) * 0.85, elev, 0.42).normalize();
     const px = playerPos ? playerPos.x : 0;
     const pz = playerPos ? playerPos.z : 0;
-    this.sun.position.set(px + sunDir.x * 140, Math.max(6, sunDir.y * 140), pz + sunDir.z * 140);
-    this.sun.target.position.set(px, 0, pz);
-    this.sun.target.updateMatrixWorld();
+    this.shadow.aim(theta, px, pz);
 
     const dayAmt = clamp(elev * 1.6 + 0.18, 0, 1);
     const dusk = clamp(1 - Math.abs(elev) * 5, 0, 1);
@@ -1985,38 +2050,33 @@ export class World {
     this.fill.intensity = 0.1 + dayAmt * 0.28;
 
     const nightFactor = 1 - dayAmt;
-    // sky colours
-    const dayTop = new THREE.Color('#3d76b4');
-    const dayBottom = new THREE.Color('#c2d6dd');
-    const nightTop = new THREE.Color('#050a16');
-    const nightBottom = new THREE.Color('#111d2e');
-    const duskTop = new THREE.Color('#304a72');
-    const duskBottom = new THREE.Color('#d58a56');
-    const top = nightTop.clone().lerp(dayTop, dayAmt).lerp(duskTop, dusk * 0.45);
-    const bottom = nightBottom.clone().lerp(dayBottom, dayAmt).lerp(duskBottom, dusk * 0.5);
-    this.skyUniforms.top.value.copy(top);
-    this.skyUniforms.bottom.value.copy(bottom);
-    this.skyUniforms.sunDir.value.copy(sunDir);
-    this.skyUniforms.sunStrength.value = dayAmt;
+    const sky = this.skyUniforms;
+    sky.top.value.copy(SKY.nightTop).lerp(SKY.dayTop, dayAmt).lerp(SKY.duskTop, dusk * 0.45);
+    sky.bottom.value.copy(SKY.nightBottom).lerp(SKY.dayBottom, dayAmt).lerp(SKY.duskBottom, dusk * 0.5);
+    sky.sunDir.value.copy(sunDir);
+    sky.sunStrength.value = dayAmt;
+    this.scene.fog.color.copy(SKY.nightBottom).lerp(SKY.dayBottom, dayAmt).lerp(SKY.duskBottom, dusk * 0.35);
 
-    const fogColor = nightBottom.clone().lerp(dayBottom, dayAmt).lerp(duskBottom, dusk * 0.35);
-    this.scene.fog.color.copy(fogColor);
-    this.scene.background = null;
-
+    // the stars, the sun and the moon are drawn only while they show
     this.stars.material.opacity = nightFactor * 0.9;
-    this.sunDisc.position.copy(sunDir).multiplyScalar(700).add(new THREE.Vector3(px, 0, pz));
-    this.sunDisc.lookAt(px, 0, pz);
+    this.stars.visible = nightFactor > 0.01;
     this.sunDisc.material.opacity = clamp(elev * 3 + 0.2, 0, 1);
-    this.sunDisc.material.transparent = true;
-
-    this.moonDisc.position.set(px - sunDir.x * 700, -sunDir.y * 700, pz - sunDir.z * 700);
-    this.moonDisc.lookAt(px, 0, pz);
+    this.sunDisc.visible = this.sunDisc.material.opacity > 0.01;
+    if (this.sunDisc.visible) {
+      this.sunDisc.position.set(px + sunDir.x * 700, sunDir.y * 700, pz + sunDir.z * 700);
+      this.sunDisc.lookAt(px, 0, pz);
+    }
     this.moonDisc.material.opacity = nightFactor * 0.9;
+    this.moonDisc.visible = nightFactor > 0.01;
+    if (this.moonDisc.visible) {
+      this.moonDisc.position.set(px - sunDir.x * 700, -sunDir.y * 700, pz - sunDir.z * 700);
+      this.moonDisc.lookAt(px, 0, pz);
+    }
 
     const glow = smoothstep(0.55, 0.95, nightFactor);
-    for (const m of this.windowMats) m.emissiveIntensity = 0.05 + glow * 2.1;
+    setGlow(0.05 + glow * 2.1);
     for (const l of this.lampLights) l.intensity = glow * 9;
-    if (this.forgeLight) this.forgeLight.intensity = 3 + glow * 5;
+    this.forgeLight.intensity = 3 + glow * 5;
 
     // resource respawn
     for (const n of this.nodes) {
@@ -2033,6 +2093,18 @@ export class World {
     if (this.fountainWater) {
       this.fountainWater.material.color.setHSL(0.53, 0.35, 0.34 + Math.sin(this.hour * 2) * 0.02);
     }
+  }
+
+  /** Right before drawing: pick what this view needs of the woods, the lights and the finds. */
+  prepare(dt, view) {
+    this.tufts.update(view);
+    this.trees.update(view);
+    this.bushes.update(view);
+    this.rocks.update(view);
+    this.lights.update(dt, view);
+    if (!view.moved) return;
+    const far = this.low ? 190 : 300;
+    for (const n of this.nodes) n.group.layers.mask = view.cam.distanceToSquared(n.pos) < far * far ? 1 : 0;
   }
 }
 

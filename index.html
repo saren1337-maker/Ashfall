@@ -154,19 +154,19 @@
   .quote{font-family:Georgia,serif;font-style:italic;color:#3a2814;font-size:13.5px;line-height:1.6;
     border-left:3px solid rgba(110,70,28,.6);padding-left:12px;margin:12px 0}
 
-  #nameplates{position:absolute;inset:0;overflow:hidden}
-  .np{position:absolute;transform:translate(-50%,-100%);font-size:10.5px;letter-spacing:.06em;
+  #nameplates{position:absolute;inset:0;overflow:hidden;contain:strict}
+  .np{position:absolute;left:0;top:0;will-change:transform;font-size:10.5px;letter-spacing:.06em;
     color:#f6ecd4;text-shadow:0 1px 3px #000,0 0 8px #000;white-space:nowrap;text-align:center;
     pointer-events:none;opacity:.9;font-weight:600}
   .np small{display:block;font-size:9px;color:#e6c98e;opacity:.85;letter-spacing:.03em}
-  .float{position:absolute;transform:translate(-50%,-50%);font-size:13px;font-weight:700;
+  .float{position:absolute;left:0;top:0;will-change:transform,opacity;font-size:13px;font-weight:700;
     color:#ffd9a0;text-shadow:0 2px 6px #000;animation:floatUp 1s ease forwards;pointer-events:none}
   .float.dmg{color:#ff8a6a}
   .float.heal{color:#8fe0a0}
-  @keyframes floatUp{from{opacity:1;transform:translate(-50%,-50%)}to{opacity:0;transform:translate(-50%,-150%)}}
+  @keyframes floatUp{from{opacity:1}to{opacity:0}}
 
   /* speech and thought bubbles over a head: slips of paper in the air */
-  .bub{position:absolute;transform:translate(-50%,-100%);max-width:200px;display:none;z-index:2;
+  .bub{position:absolute;left:0;top:0;width:max-content;max-width:200px;will-change:transform;display:none;z-index:2;
     background-color:var(--paper-hi);background-image:var(--paper-tex),linear-gradient(180deg,#f7ecd2,#e6d6b0);
     border:1.5px solid var(--paper-edge);border-radius:8px 10px 7px 11px / 10px 7px 11px 8px;
     padding:6px 10px;font-size:11.5px;line-height:1.35;color:var(--ink);text-align:center;font-weight:600;
@@ -178,7 +178,7 @@
   .bub.thought::after{border-top-color:#d9d5c4}
   .bub.thought::before{content:'…';position:absolute;left:50%;bottom:-15px;transform:translateX(-50%);
     font-size:11px;color:rgba(70,60,90,.8)}
-  @keyframes bubIn{from{opacity:0;transform:translate(-50%,-90%)}to{opacity:1;transform:translate(-50%,-100%)}}
+  @keyframes bubIn{from{opacity:0}to{opacity:1}}
 
   #damageFlash{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 40%,rgba(150,20,10,.55));
     opacity:0;transition:opacity .35s ease;pointer-events:none}
@@ -384,9 +384,6 @@
     #prompt{left:50%;bottom:16px;top:auto;max-width:42vw;font-size:11.5px;padding:6px 12px}
   }
 </style>
-<script type="importmap">
-{ "imports": { "three": "./vendor/three.module.js" } }
-</script>
 </head>
 <body>
 <canvas id="scene"></canvas>

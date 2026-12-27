@@ -1,7 +1,7 @@
 /* Shops, wages, food, theft, odd jobs, travelers and fencing.
    Coin is real: keepers have tills, workers have wages, and hunger has a price. */
 
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { ITEMS } from './data.js';
 import { NPC } from './npc.js';
 import { clamp, rand, randInt, pick } from './lib.js';

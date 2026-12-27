@@ -1,6 +1,7 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { createHumanoid, createSword } from './character.js';
-import { clamp, lerp, rand, yawTo, TAU, mat } from './lib.js';
+import { clamp, lerp, rand, TAU, mat } from './lib.js';
+import { bakeGroup } from './gfx.js';
 import { terrainHeight } from './world.js';
 
 export class Player {
@@ -51,13 +52,13 @@ export class Player {
 
     const light = new THREE.PointLight(0xffb45a, 0, 17, 2);
     light.position.set(0, 1.6, 0.4);
-    this.root.add(light);
+    world.lights.adopt(light, { follow: this.root, first: true });
     this.lanternLight = light;
 
-    const lampMesh = new THREE.Mesh(
+    const lampMesh = bakeGroup(new THREE.Mesh(
       new THREE.SphereGeometry(0.14, 10, 8),
       mat({ color: '#ffe6b8', emissive: '#ffb45a', emissiveIntensity: 0.4 })
-    );
+    ));
     lampMesh.position.set(0.16, 1.0, -0.1);
     lampMesh.visible = false;
     this.root.add(lampMesh);
@@ -69,6 +70,7 @@ export class Player {
       new THREE.MeshBasicMaterial({ color: 0xdfe9ff, transparent: true, opacity: 0, depthWrite: false })
     );
     this.slash.rotation.x = Math.PI / 2;
+    this.slash.visible = false;
     scene.add(this.slash);
   }
 
@@ -230,6 +232,7 @@ export class Player {
       this.model.parts.armR.elbow.rotation.x = 0.35 + swing * 0.5;
       this.model.parts.hips.rotation.y = swing * 0.35;
       this.model.parts.armL.shoulder.rotation.x = swing * 0.7;
+      this.slash.visible = true;
       this.slash.material.opacity = Math.max(0, 0.85 - p) * 0.8;
       this.slash.position.set(
         this.pos.x + Math.sin(this.facing) * 1.2,
@@ -239,7 +242,7 @@ export class Player {
       this.slash.rotation.z = -this.facing + p * 1.8;
       this.slash.scale.setScalar(0.7 + p * 0.8);
     } else {
-      this.slash.material.opacity = 0;
+      this.slash.visible = false;
       this.model.parts.hips.rotation.y = 0;
     }
 

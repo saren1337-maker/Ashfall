@@ -1,7 +1,8 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { MONSTERS } from './data.js';
 import { mat, rand, clamp, TAU, ellipsoidGeo, rockGeo, cylGeo, yawTo } from './lib.js';
 import { terrainHeight } from './world.js';
+import { bakeRig, flashRig } from './gfx.js';
 
 const BEAST_KINDS = ['deer', 'hare', 'boar', 'bear'];
 const BEAST_LOOK = {
@@ -11,17 +12,18 @@ const BEAST_LOOK = {
   bear: { size: 1.38, hide: '#5e442f', dark: '#3a281b', light: '#a88a63', hump: true, tail: 0.35 }
 };
 
+const plane = new THREE.PlaneGeometry(1, 1);
+const barBack = new THREE.MeshBasicMaterial({ color: 0x120f0c, transparent: true, opacity: 0.85, depthWrite: false });
+const barFill = new THREE.MeshBasicMaterial({ color: 0xb4402f, transparent: true, depthWrite: false });
 function makeBar(width = 1.4) {
   const g = new THREE.Group();
-  const bg = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, 0.13),
-    new THREE.MeshBasicMaterial({ color: 0x120f0c, transparent: true, opacity: 0.85, depthWrite: false })
-  );
-  const fg = new THREE.Mesh(
-    new THREE.PlaneGeometry(width - 0.06, 0.09),
-    new THREE.MeshBasicMaterial({ color: 0xb4402f, depthWrite: false })
-  );
+  const bg = new THREE.Mesh(plane, barBack);
+  bg.scale.set(width, 0.13, 1);
+  const fg = new THREE.Mesh(plane, barFill);
+  fg.scale.set(width - 0.06, 0.09, 1);
   fg.position.z = 0.01;
+  bg.renderOrder = 2;
+  fg.renderOrder = 3;
   g.add(bg, fg);
   g.userData = { fg, width: width - 0.06 };
   g.visible = false;
@@ -53,12 +55,11 @@ export class Monster {
     this.moving = false;
     this.attackLunge = 0;
     this.anim = rand(0, 10);
-    this.moving = false;
+    this.idleTime = 0;
     this.onDeath = onDeath;
     this.name = cfg.name;
     this.root = new THREE.Group();
     this.root.position.copy(this.pos);
-    this.mats = [];
     this.body = new THREE.Group();
     this.root.add(this.body);
     this.parts = {};
@@ -68,24 +69,30 @@ export class Monster {
     else if (type === 'golem') this.buildGolem();
     else this.buildBeast(type);
 
+    // One mesh per beast. Beasts of a kind share it; each keeps its own joints.
+    const P = this.parts;
+    const joints = type === 'wisp'
+      ? [P.core, P.shell, ...P.orbit, ...P.tendrils]
+      : [this.body, P.head, ...P.legs.flatMap((l) => [l.hip, l.knee]), ...(P.arms || []).flatMap((a) => [a.shoulder, a.elbow])];
+    if (P.tail) joints.push(P.tail);
+    const [tall, radius] = { golem: [3.8, 3], wisp: [3, 1.6], bear: [2.4, 2.4], deer: [2.4, 2.2], hare: [1, 0.9] }[type] || [1.8, 1.9];
+    this.rig = bakeRig(this.root, joints, { key: type, tall, radius });
+
     this.barHeight = type === 'golem' ? 4.1 : type === 'wisp' ? 2.1 : type === 'deer' ? 2.9 : type === 'bear' ? 3.2 : type === 'boar' ? 2.2 : type === 'hare' ? 1.3 : 2.0;
     this.bar = makeBar(type === 'golem' || type === 'bear' ? 1.8 : 1.3);
     this.bar.position.y = this.barHeight;
-    this.root.add(this.bar);
+    this.rig.carry.add(this.bar);
     scene.add(this.root);
   }
 
   baseMat(color, opts = {}) {
-    const m = mat({ color, roughness: 0.85, ...opts });
-    this.mats.push(m);
-    return m;
+    return mat({ color, roughness: 0.85, ...opts });
   }
 
   buildHound() {
     const hide = this.baseMat('#4a3a2c', { roughness: 0.95 });
     const dark = this.baseMat('#2b2119', { roughness: 0.95 });
     const eye = mat({ color: '#ffcb6a', emissive: '#ff8a2a', emissiveIntensity: 2.2, roughness: 0.3 });
-    this.mats.push(eye);
 
     const body = new THREE.Mesh(ellipsoidGeo(0.52, 0.46, 0.92), hide);
     body.position.y = 0.98;
@@ -171,12 +178,10 @@ export class Monster {
     const coreMat = mat({
       color: '#9dffd8', emissive: '#3affb0', emissiveIntensity: 3.4, roughness: 0.2, metalness: 0.1
     });
-    this.mats.push(coreMat);
     const shellMat = mat({
       color: '#5affc0', emissive: '#1f8f68', emissiveIntensity: 0.7, transparent: true, opacity: 0.22,
       roughness: 0.1, depthWrite: false
     });
-    this.mats.push(shellMat);
 
     const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 1), coreMat);
     this.body.add(core);
@@ -214,7 +219,6 @@ export class Monster {
     const dark = this.baseMat(P.dark, { roughness: 0.95 });
     const light = this.baseMat(P.light, { roughness: 0.92 });
     const eyeMat = mat({ color: '#1c140c', roughness: 0.3 });
-    this.mats.push(eyeMat);
 
     const body = new THREE.Mesh(ellipsoidGeo(0.52 * S * slim, 0.5 * S, 0.96 * S), hide);
     body.position.y = 0.95 * S;
@@ -323,9 +327,7 @@ export class Monster {
     const crystalMat = mat({
       color: '#7ad0ff', emissive: '#2a8ac8', emissiveIntensity: 1.8, roughness: 0.2, metalness: 0.3
     });
-    this.mats.push(crystalMat);
     const eyeMat = mat({ color: '#bfeaff', emissive: '#5ab8ff', emissiveIntensity: 3, roughness: 0.2 });
-    this.mats.push(eyeMat);
 
     // legs
     this.parts.legs = [];
@@ -438,20 +440,17 @@ export class Monster {
   }
 
   update(dt, player, world, camera, onPlayerHit) {
-    for (const m of this.mats) {
-      if (m.emissive && m.userData.baseEmissive === undefined) m.userData.baseEmissive = m.emissiveIntensity || 0;
+    // Out of sight and at peace: a few steps a second are enough.
+    if (!this.rig.awake && !this.aggro && !this.npcFoe) {
+      this.idleTime += dt;
+      if (this.idleTime < 0.15) return;
+      dt = this.idleTime;
     }
+    this.idleTime = 0;
+
     if (this.flash > 0) {
       this.flash -= dt;
-      const f = Math.max(0, this.flash / 0.18);
-      for (const m of this.mats) {
-        if (m.emissive) m.emissiveIntensity = (m.userData && m.userData.baseEmissive !== undefined ? m.userData.baseEmissive : 0) + f * 3;
-      }
-      if (this.flash <= 0) {
-        for (const m of this.mats) {
-          if (m.emissive && m.userData.baseEmissive !== undefined) m.emissiveIntensity = m.userData.baseEmissive;
-        }
-      }
+      flashRig(this.rig, this.flash > 0 ? 1 + (this.flash / 0.18) * 1.6 : 1);
     }
     if (this.dead) {
       this.respawnTimer -= dt;
@@ -580,6 +579,8 @@ export class Monster {
     const yaw = yawTo(this.pos.x, this.pos.z, this.pos.x + (moveX || aimX), this.pos.z + (moveZ || aimZ));
     if (this.aggro || speed > 0) this.root.rotation.y += (((yaw - this.root.rotation.y + Math.PI * 3) % TAU) - Math.PI) * Math.min(1, dt * 6);
 
+    if (!this.rig.awake) { this.attackLunge = 0; return; }
+
     // animation per type
     const quad = this.type === 'hound' || BEAST_KINDS.includes(this.type);
     const stride = this.type === 'hare' ? 15 : (this.type === 'deer' || this.type === 'hound') ? 9 : (this.type === 'bear' || this.type === 'boar') ? 5.5 : 9;
@@ -638,9 +639,9 @@ export class Monster {
     if (this.aggro || this.hp < this.maxHp) this.bar.visible = true;
     const ratio = clamp(this.hp / this.maxHp, 0, 1);
     const fg = this.bar.userData.fg;
-    fg.scale.x = ratio;
+    fg.scale.x = Math.max(0.001, ratio) * this.bar.userData.width;
     fg.position.x = -(1 - ratio) * this.bar.userData.width * 0.5;
-    if (camera) this.bar.quaternion.copy(camera.quaternion);
+    if (camera && this.bar.visible) this.bar.quaternion.copy(camera.quaternion);
   }
 }
 

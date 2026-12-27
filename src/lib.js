@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
+import { GFX, registerLayer, weld } from './gfx.js';
 
 /* ------------------------------------------------------------------ math */
 export const TAU = Math.PI * 2;
@@ -48,12 +49,16 @@ function makeCanvas(size, draw) {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = GFX.low ? 2 : 4;
   return t;
 }
 const texCache = new Map();
 function tex(name, size, draw) {
-  if (!texCache.has(name)) texCache.set(name, makeCanvas(size, draw));
+  if (!texCache.has(name)) {
+    const t = makeCanvas(size, draw);
+    texCache.set(name, t);
+    if (name !== 'grass') registerLayer(t); // the ground is the one thing with a texture of its own
+  }
   return texCache.get(name);
 }
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -211,43 +216,73 @@ function cached(key, make) {
   return geoCache.get(key);
 }
 
+/* Round shapes come in two cuts: the one you see up close, and a coarse one for people and
+   beasts that stand far off and for their shadows. A phone gets fewer facets in both. */
+function rounded(key, make) {
+  return cached(key, () => {
+    const g = make(GFX.low ? 0.62 : 1);
+    g.userData.lod = () => cached(`${key}:lod`, () => make(GFX.low ? 0.36 : 0.42));
+    return g;
+  });
+}
+const cut = (n, k, min) => Math.max(min, Math.round(n * k));
+
 /** Tapered limb that hangs down from y=0 to y=-len, with rounded caps. */
 export function limbGeo(rTop, rBot, len, seg = 12) {
-  const key = `limb:${rTop}:${rBot}:${len}:${seg}`;
-  return cached(key, () => {
+  return rounded(`limb:${rTop}:${rBot}:${len}:${seg}`, (k) => {
     const pts = [];
-    const cap = 5;
+    const cap = cut(5, k, 2);
     for (let i = 0; i <= cap; i++) {
       const a = (i / cap) * Math.PI * 0.5;
       pts.push(new THREE.Vector2(Math.sin(a) * rBot, -len - Math.cos(a) * rBot));
     }
-    const steps = 4;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      pts.push(new THREE.Vector2(lerp(rBot, rTop, t), -len * (1 - t)));
-    }
+    pts.push(new THREE.Vector2(rTop, 0)); // the sides are straight: one step does it
     for (let i = 1; i <= cap; i++) {
       const a = (i / cap) * Math.PI * 0.5;
       pts.push(new THREE.Vector2(Math.cos(a) * rTop, Math.sin(a) * rTop));
     }
-    return new THREE.LatheGeometry(pts, seg);
+    return new THREE.LatheGeometry(pts, cut(seg, k, 5));
   });
 }
 
 /** Rounded body shape from a profile of [radius, y] pairs. */
-export function latheGeo(profile, seg = 18, scaleZ = 1) {
-  const pts = profile.map(([r, y]) => new THREE.Vector2(Math.max(0.0001, r), y));
-  const g = new THREE.LatheGeometry(pts, seg);
-  if (scaleZ !== 1) g.scale(1, 1, scaleZ);
-  return g;
+export function latheGeo(profile, seg = 18, scaleZ = 1, scaleX = 1) {
+  return rounded(`lathe:${profile.join(';')}:${seg}:${scaleZ}:${scaleX}`, (k) => {
+    const pts = profile.map(([r, y]) => new THREE.Vector2(Math.max(0.0001, r), y));
+    const g = new THREE.LatheGeometry(pts, cut(seg, k, 6));
+    if (scaleZ !== 1 || scaleX !== 1) g.scale(scaleX, 1, scaleZ);
+    return g;
+  });
 }
 
 export function ellipsoidGeo(rx, ry, rz, seg = 18, rings = 14) {
-  const key = `ell:${rx}:${ry}:${rz}:${seg}:${rings}`;
-  return cached(key, () => {
-    const g = new THREE.SphereGeometry(1, seg, rings);
+  const big = Math.max(rx, ry, rz);
+  const fine = big < 0.035 ? 0.55 : big < 0.07 ? 0.75 : 1; // an iris does not need 500 triangles
+  return rounded(`ell:${rx}:${ry}:${rz}:${seg}:${rings}`, (k) => {
+    const g = new THREE.SphereGeometry(1, cut(seg, k * fine, 6), cut(rings, k * fine, 4));
     g.scale(rx, ry, rz);
     return g;
+  });
+}
+
+/** Part of a ball: caps, hoods and hats. */
+export function domeGeo(r, seg, rings, thetaLength) {
+  return rounded(`dome:${r}:${seg}:${rings}:${thetaLength}`, (k) =>
+    new THREE.SphereGeometry(r, cut(seg, k, 7), cut(rings, k, 4), 0, TAU, 0, thetaLength));
+}
+
+export function ringGeo(r, tube, tubeSeg, seg) {
+  return rounded(`ring:${r}:${tube}:${tubeSeg}:${seg}`, (k) =>
+    new THREE.TorusGeometry(r, tube, cut(tubeSeg, k, 4), cut(seg, k, 8)));
+}
+
+/** A ball of leaves. */
+export function leafGeo(radius, sx = 1, sy = 1, sz = 1, detail = 1) {
+  return cached(`leaf:${radius}:${sx}:${sy}:${sz}:${detail}`, () => {
+    // the simple shape has flatter sides, so it is made a little larger to look the same size
+    const g = new THREE.IcosahedronGeometry(detail ? radius : radius * 1.1, detail);
+    g.scale(sx, sy, sz);
+    return weld(g);
   });
 }
 
@@ -276,8 +311,15 @@ export function cylGeo(rTop, rBot, h, seg = 10) {
   return cached(`cyl:${rTop}:${rBot}:${h}:${seg}`, () => new THREE.CylinderGeometry(rTop, rBot, h, seg, 1));
 }
 
-/* Standard lit paint for the 3D style. */
+/* Standard lit paint for the 3D style. A phone gets the plain matte kind: nearly every
+   surface here is rough, so it looks much the same for a fraction of the work per pixel. */
 export function mat(opts = {}) {
+  if (GFX.low) {
+    const { roughness, metalness = 0, ...rest } = opts;
+    const m = new THREE.MeshLambertMaterial(rest);
+    if (metalness > 0.1) m.color.multiplyScalar(1 - 0.55 * metalness); // bare metal reflects less diffuse light
+    return m;
+  }
   return new THREE.MeshStandardMaterial({
     roughness: 0.86,
     metalness: 0.02,
