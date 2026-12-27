@@ -4,13 +4,11 @@ A 3D town-at-the-edge survival game. It runs in a web browser and as an Android 
 
 This repository is the 3D version (version 9).
 
-## Download
+## Files
 
-- [Source code zip](https://github.com/saren1337-maker/Ashfall/releases/latest) — in the release files on this page.
-- Android APK — in the same release files.
-- Web download page — https://ashfall-download-3di3wq-preview.freebuff.site
-
-The APK installs over the earlier 2.5D build like an update, and saves stay.
+- `index.html` — the page and the game interface.
+- `src/` — the game code (world, player, NPCs, monsters, justice, politics, economy, UI, save, and more).
+- `vendor/three.module.js` — the Three.js 3D library.
 
 ## Run from source
 
@@ -24,11 +22,12 @@ python3 -m http.server 8080
 
 Then open http://localhost:8080 in a browser. The game has no build step and needs no install.
 
-## What is in the source
+## Download
 
-- `index.html` — the page and the game interface.
-- `src/` — the game code (world, player, NPCs, monsters, justice, politics, economy, UI, save, and more).
-- `vendor/three.module.js` — the Three.js 3D library.
+- Source code: the files in this repository, or the "Source code (zip)" link on the [v9-3d release](https://github.com/saren1337-maker/Ashfall/releases/tag/v9-3d).
+- Android APK and the game page: https://ashfall-download-3di3wq-preview.freebuff.site
+
+The APK installs over the earlier 2.5D build like an update, and saves stay.
 
 ## Play
 
