@@ -3,6 +3,7 @@
    This file turns the parts that matter into plain JSON, then puts them back. */
 
 import * as THREE from '../vendor/three.module.js';
+import { NPCS } from './data.js';
 
 export const SAVE_KEY = 'ashfall.save.v1'; // the old single save: kept so older saves still load
 const VERSION = 1;
@@ -54,7 +55,7 @@ export function latestSave() {
 const SKIP = new Set([
   'game', 'world', 'scene', 'ui', 'player', 'npcs', 'monsters',
   'model', 'root', 'mesh', 'group', 'bar', 'light', 'lampMesh', 'sword', 'slash',
-  'weaponMesh', 'bubble',
+  'weaponMesh', 'bubble', 'path',
   'camera', 'renderer', 'canvas', 'signMat', 'signTex', 'claimedPlot', '_tmp',
   'items', 'recipes', 'shopStock', 'hunterTarget', 'arrestRun', 'warrant'
 ]);
@@ -224,11 +225,16 @@ function restoreSystem(target, saved, ctx) {
 
 function restoreNpc(npc, saved, ctx) {
   if (!npc || !saved) return;
+  // from the game data, not npc.def: a load replaces that with the save's own copy
+  const starter = (NPCS.find((d) => d.id === npc.id) || {}).weapon;
   const data = decode(saved, ctx);
+  npc.huntAfter = 0; // older saves have none, and a later day's wait must not carry over
   for (const key of Object.keys(data)) {
     if (key === 'claimedPlot') continue;
     npc[key] = data[key];
   }
+  // Saves from before some trades started armed have no weapon for them: hand it over now.
+  if (npc.weapon || starter) npc.giveWeapon(npc.weapon || starter, 'still carries', true);
   npc.model = npc.model;
   npc.root = npc.root;
   npc.world = npc.world;
@@ -249,6 +255,7 @@ function restoreNpc(npc, saved, ctx) {
   npc.raid = null;
   npc.ko = null;
   npc.hunterTarget = null;
+  npc.path = null;
   npc.moving = false;
   npc.claimedPlot = null;
   npc.timer = 0;

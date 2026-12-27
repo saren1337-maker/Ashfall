@@ -6,6 +6,7 @@ import {
 import {
   bakeStatic, bakeGroup, buildTextureArray, registerLayer, setGlow, freeze, InstanceGroup, LightPool, SunShadow
 } from './gfx.js';
+import { Paths } from './paths.js';
 
 export const MAP = { half: 430, townR: 122, wallR: 106, gateHalf: 0.13 };
 
@@ -109,6 +110,7 @@ export class World {
     this.day = 1;
     this.dayLength = 36;          // real seconds per game hour
     this.colliders = [];
+    this.walls = [];              // the walls of open buildings, for finding a way round them
     this.glow = new Set();         // paints that light up at night
     this.still = new THREE.Group(); // everything that never moves, until it is baked
     this.lampLights = [];
@@ -134,6 +136,9 @@ export class World {
     this.buildResources();
     this.buildField();
     this.buildBanditCamp();
+    this.paths = new Paths(this.colliders, this.walls, {
+      r: MAP.wallR, gateHalf: MAP.gateHalf, isGate: (a) => this.isGateAngle(a)
+    });
     bakeStatic(scene, this.still, { glow: this.glow });
     buildTextureArray();
   }
@@ -753,6 +758,8 @@ export class World {
           });
         }
       }
+      this.wallLine(px, pz, rot, -w / 2, -7, w / 2, -7);
+      for (const s of [-1, 1]) this.wallLine(px, pz, rot, s * w / 2, -7, s * w / 2, 3);
       this.building('workshop', px, pz, rot, w, d);
       this.places.workshop = new THREE.Vector3(px, 0, pz);
       this.places.workbench = new THREE.Vector3(px + Math.sin(rot) * 2.0 + Math.cos(rot) * 2.0, 0, pz + Math.cos(rot) * 2.0 - Math.sin(rot) * 2.0);
@@ -902,6 +909,12 @@ export class World {
 
   building(name, x, z, rot, w, d) {
     this.buildings.push({ name, x, z, rot, w, d });
+  }
+
+  /* A wall of an open building, from A to B in the building's own coordinates. */
+  wallLine(x, z, rot, ax, az, bx, bz) {
+    const a = this.localPoint(x, z, rot, ax, az), b = this.localPoint(x, z, rot, bx, bz);
+    this.walls.push([a.x, a.z, b.x, b.z]);
   }
 
   doorOf(x, z, w, d, rot) {
@@ -1160,6 +1173,12 @@ export class World {
         put(lx, d / 4, 1.7, 'house');
       }
       for (const lx of [-(openW / 2 + (w - openW) / 4), openW / 2 + (w - openW) / 4]) put(lx, d / 2 - 0.6, 1.6, 'house');
+      const sx = w / 2 - 0.6, sz = d / 2 - 0.6;
+      this.wallLine(o.x, o.z, rot, -sx, -sz, sx, -sz);
+      for (const s of [-1, 1]) {
+        this.wallLine(o.x, o.z, rot, s * sx, -sz, s * sx, sz);
+        this.wallLine(o.x, o.z, rot, s * sx, sz, s * openW / 2, sz);
+      }
     } else {
       this.colliders.push({ x: o.x, z: o.z, r: Math.hypot(w, d) / 2 * 0.82, tag: 'house' });
     }
@@ -2015,18 +2034,6 @@ export class World {
       if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
     }
     return true;
-  }
-
-  nearestGate(x, z) {
-    const a = Math.atan2(z, x);
-    let best = 0, bestDiff = Infinity;
-    for (let k = 0; k < 4; k++) {
-      const g = k * Math.PI / 2;
-      let diff = Math.abs(a - g);
-      if (diff > Math.PI) diff = TAU - diff;
-      if (diff < bestDiff) { bestDiff = diff; best = g; }
-    }
-    return new THREE.Vector3(Math.cos(best) * MAP.wallR, 0, Math.sin(best) * MAP.wallR);
   }
 
   /* ---------------------------------------------------------- loop */

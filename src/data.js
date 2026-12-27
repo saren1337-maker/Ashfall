@@ -182,7 +182,7 @@ export const NPCS = [
     look: { female: true, skin: '#c99b76', hair: '#241c14', hairstyle: 'pony', shirt: '#4a5240',
       pants: '#33352a', accent: '#8a7a4a', eyes: '#3a4a32' },
     traits: { diligence: 0.8, sociability: 0.3, greed: 0.4, courage: 0.9, curiosity: 0.6 },
-    money: 240, goal: { label: 'Track down the great dire hound', kind: 'hunt', target: 25 },
+    money: 240, weapon: 'sword_iron', goal: { label: 'Track down the great dire hound', kind: 'hunt', target: 25 },
     startHour: 6, lines: ['Quiet. You are louder than the hound already.', 'Three hounds, one arrow. Bad arithmetic.',
       'The woods give, if you ask politely and carry steel.']
   },

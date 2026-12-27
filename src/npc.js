@@ -162,11 +162,12 @@ export class NPC {
     this.inventory = {};
     this.hp = 100;
 
-    // weapons: nobody gets one for free
+    // weapons: nobody gets one for free, except those whose trade starts with one (def.weapon)
     this.weapon = null;
     this.weaponMesh = null;
     this.weaponPlan = null;
     this.armCooldown = 0;
+    this.huntAfter = 0; // in game hours since day 0: no new hunt before this
     this.swingTimer = 0;
     this.gatherType = null;
     this.lastThoughtText = '';
@@ -175,6 +176,7 @@ export class NPC {
     this.model = createHumanoid(def.look);
     this.root = this.model.root;
     scene.add(this.root);
+    if (def.weapon) this.giveWeapon(def.weapon, 'carries', true);
 
     const place = (k) => {
       if (!k) return new THREE.Vector3(0, 0, 10);
@@ -235,6 +237,8 @@ export class NPC {
     this.goTimer = 0;
     this.mealCooldown = 0;
     this.lastPos = this.pos.clone();
+    this.path = null; // the route being walked: see nextStep
+    this.pathTimer = 0;
 
     this.model.update(0.016, { action: 'idle', speed: 0 });
   }
@@ -274,7 +278,14 @@ export class NPC {
 
   goTo(v) {
     this.target = v.clone();
+    // a target inside a tent, a campfire or a wall can never be reached: stop beside it, on this side
+    const spot = this.world.paths.nearest(v.x, v.z, this.pos);
+    if (spot) { this.target.x = spot.x; this.target.z = spot.z; }
+    this.path = null;
     this.arrived = false;
+    // time allowed for the whole trip, set at the start: it must not shrink as they get closer
+    this.goTimer = 0;
+    this.goLimit = Math.min(240, 30 + Math.hypot(v.x - this.pos.x, v.z - this.pos.z) * 2.2);
   }
 
   log(text) {
@@ -541,7 +552,7 @@ export class NPC {
     this.root.rotation.y = Math.atan2(tp.x - this.pos.x, tp.z - this.pos.z);
     if (d > 2.2) {
       // walk around buildings and through a gate instead of pushing into the wall
-      this.moveToward(this.routeTarget(tp), dt, 1.25);
+      this.moveToward(tp, dt, 1.25);
       this.model.update(dt, { speed: 2.8, moving: true, action: 'walk' });
       return;
     }
@@ -581,7 +592,7 @@ export class NPC {
     const tgt = f.from === 'player' || (f.from && !f.from.dead)
       ? this.freeSpot(this.world.places.plaza.clone(), 1.4)
       : this.world.places.plaza.clone();
-    const done = this.moveToward(this.routeTarget(tgt), dt, 1.35);
+    const done = this.moveToward(tgt, dt, 1.35);
     this.model.update(dt, { speed: 2.6, moving: !done, action: done ? 'idle' : 'walk' });
     if (done) {
       this.flee = null;
@@ -673,8 +684,7 @@ export class NPC {
         const l = Math.hypot(dx, dz) || 1;
         tgt = new THREE.Vector3(this.pos.x + (dx / l) * 24, 0, this.pos.z + (dz / l) * 24);
       }
-      const step = this.routeTarget(tgt);
-      const done = this.moveToward(step, dt, 1.5);
+      const done = this.moveToward(tgt, dt, 1.5);
       this.model.update(dt, { speed: 3.4, moving: !done, action: done ? 'caught' : 'walk' });
       return;
     }
@@ -712,7 +722,7 @@ export class NPC {
       this.actionLabel = `waiting for ${first} to wake up`;
       this.moving = false; this.curSpeed = 0;
       if (d > 3.2) {
-        this.moveToward(this.routeTarget(s.pos), dt, 1.3);
+        this.moveToward(s.pos, dt, 1.3);
         this.model.update(dt, { speed: 2.4, moving: true, action: 'walk' });
       } else {
         this.root.position.copy(this.pos);
@@ -728,7 +738,7 @@ export class NPC {
       if (s.warrant) s.warrant.phase = 'chase';
       // reach is generous enough to grab someone who stands against a stall or a wall
       if (d > 3.4) {
-        this.moveToward(this.routeTarget(s.pos), dt, 2.45);
+        this.moveToward(s.pos, dt, 2.45);
         this.model.update(dt, { speed: 4.8, moving: true, action: 'walk' });
       } else {
         a.phase = a.resists ? 'fight' : 'caught';
@@ -801,7 +811,7 @@ export class NPC {
       const dj = Math.hypot(jail.x - this.pos.x, jail.z - this.pos.z);
       const close = d < 4.4; // the prisoner is right behind the guard
       if (dj > 2.7 && close) {
-        this.moveToward(this.routeTarget(jail), dt, 1.65);
+        this.moveToward(jail, dt, 1.65);
         this.model.update(dt, { speed: 3.6, moving: true, action: 'walk' });
         return;
       }
@@ -843,7 +853,7 @@ export class NPC {
     this.action = 'wander';
     this.talkingTo = null;
     if (best > 2.4) {
-      const done = this.moveToward(this.routeTarget(foe.pos), dt, 1.45);
+      const done = this.moveToward(foe.pos, dt, 1.45);
       this.model.update(dt, { speed: 3.4, moving: !done, action: done ? 'idle' : 'walk' });
       return true;
     }
@@ -932,10 +942,11 @@ export class NPC {
     if (this.role === 'Herbalist') {
       add('gather', 0.45 + this.traits.curiosity * 0.5 + (h > 6 && h < 19 ? 0.35 : -0.6), SPECIAL.woods);
     }
-    if (this.role === 'Hunter' && this.weapon) {
+    const huntReady = this.world.day * 24 + h >= this.huntAfter;
+    if (this.role === 'Hunter' && this.weapon && huntReady) {
       add('hunt', 0.5 + this.traits.courage * 0.55 + (h > 6 && h < 20 ? 0.25 : -0.5), SPECIAL.hunting);
     }
-    if (this.role === 'Guard captain' && this.weapon) {
+    if (this.role === 'Guard captain' && this.weapon && huntReady) {
       add('hunt', 0.4 + this.traits.courage * 0.6 + (h > 6 && h < 20 ? 0.2 : -0.4), SPECIAL.hunting);
     }
     if (this.role === 'Watchman') {
@@ -1037,8 +1048,7 @@ export class NPC {
     this.actionLabel = 'marching on the raiders';
     this.action = 'wander';
     if (best > 2.4) {
-      const tgt = this.routeTarget(foe.pos);
-      const done = this.moveToward(tgt, dt, 1.3);
+      const done = this.moveToward(foe.pos, dt, 1.3);
       this.model.update(dt, { speed: 2.6, moving: !done, action: done ? 'idle' : 'walk' });
       return true;
     }
@@ -1055,7 +1065,7 @@ export class NPC {
     const camp = this.world.places.banditCamp || this.home;
     if (r.phase === 'retreat') {
       const spot = camp.clone().add(new THREE.Vector3(rand(-6, 6), 0, rand(-6, 6)));
-      const done = this.moveToward(this.routeTarget(spot), dt, 1.1);
+      const done = this.moveToward(spot, dt, 1.1);
       this.model.update(dt, { speed: 2.2, moving: !done, action: done ? 'idle' : 'walk' });
       if (done || r.timer <= -40) {
         this.raid = null;
@@ -1107,7 +1117,7 @@ export class NPC {
     if (r.phase === 'march') {
       if (d > 6) {
         const pace = g.politics.isActive('highroad') ? 1.65 : 2.2;
-        this.moveToward(this.routeTarget(target), dt, pace);
+        this.moveToward(target, dt, pace);
         this.model.update(dt, { speed: 3.2, moving: true, action: 'walk' });
       } else {
         r.phase = 'loot';
@@ -1150,7 +1160,7 @@ export class NPC {
       }
     }
     if (d > 11) {
-      this.moveToward(this.routeTarget(target), dt, 1.5);
+      this.moveToward(target, dt, 1.5);
       this.model.update(dt, { speed: 2.2, moving: true, action: 'walk' });
     } else {
       this.moving = false;
@@ -1211,6 +1221,7 @@ export class NPC {
       this.goTo(m ? m.pos.clone() : SPECIAL.hunting.clone().add(new THREE.Vector3(rand(-24, 24), 0, rand(-24, 24))));
       this.hunterTarget = m || null;
       this.huntSweep = null;
+      this.huntKills = 0;
       this.state = 'go';
     } else if (choice.action === 'patrol') {
       this.goTo(this.patrolPoint());
@@ -1248,6 +1259,14 @@ export class NPC {
     this.actionLabel = 'standing around';
     this.thinkTimer = rand(0.4, 1.6);
     this.state = 'idle';
+  }
+
+  /* Back from the wild: rest a few hours before the next hunt. */
+  endHunt() {
+    this.hunterTarget = null;
+    this.huntSweep = null;
+    this.huntAfter = this.world.day * 24 + this.hour + rand(2.5, 4);
+    this.finishAction();
   }
 
   tavernSeat() {
@@ -1363,24 +1382,8 @@ export class NPC {
     const d = Math.hypot(dx, dz);
     // two talkers stop a little apart, so they do not push each other around
     if (d < (this.action === 'social' ? 2.1 : 1.3)) return true;
-    let nx = dx / d, nz = dz / d;
-
-    // steer away from buildings and props, and slide around them
-    for (const c of this.world.colliders) {
-      const ox = this.pos.x - c.x, oz = this.pos.z - c.z;
-      const od = Math.hypot(ox, oz);
-      const need = c.r + 2.4;
-      if (od < need && od > 0.001) {
-        const w = (need - od) / need;
-        nx += (ox / od) * w * 2.0;
-        nz += (oz / od) * w * 2.0;
-        // add a sideways push so a wall between them and the target does not stop them
-        const tx = -oz / od, tz = ox / od;
-        const side = tx * (dx / d) + tz * (dz / d) >= 0 ? 1 : -1;
-        nx += tx * side * w * 1.7;
-        nz += tz * side * w * 1.7;
-      }
-    }
+    const step = this.nextStep(target, dt);
+    let nx = step.x - this.pos.x, nz = step.z - this.pos.z;
     const nl = Math.hypot(nx, nz) || 1;
     nx /= nl; nz /= nl;
 
@@ -1398,61 +1401,25 @@ export class NPC {
     return false;
   }
 
-  /* Walk through a gate instead of into the town wall.
-     Pick the gate that gives the shortest walk and keeps the outside leg outside the wall. */
-  routeTarget(tgt) {
-    if (!tgt) return tgt;
-    const wall = 106;
-    // stop points well clear of the wall band (104.7–107.3), so walkers do not stall on its edge
-    const inR = wall - 4, outR = wall + 4;
-    const tx = tgt.x, tz = tgt.z;
-    const pr = Math.hypot(this.pos.x, this.pos.z);
-    const tr = Math.hypot(tx, tz);
-    const posIn = pr <= wall, tgtIn = tr <= wall;
-    // distance from the town centre to the line from A to B
-    const segDist = (ax, az, bx, bz) => {
-      const dx = bx - ax, dz = bz - az;
-      const len2 = dx * dx + dz * dz;
-      let t = len2 ? -(ax * dx + az * dz) / len2 : 0;
-      t = Math.max(0, Math.min(1, t));
-      return Math.hypot(ax + dx * t, az + dz * t);
-    };
-    // on the same side with a clear straight path: just walk there
-    if (posIn && tgtIn) return tgt;
-    if (!posIn && !tgtIn && segDist(this.pos.x, this.pos.z, tx, tz) >= wall - 0.5) return tgt;
-
-    // otherwise use a gate: inside mouth ~102, outside mouth ~110, so the walker
-    // steps straight through the opening instead of bouncing off the wall
-    let best = null, bestCost = Infinity;
-    for (let k = 0; k < 4; k++) {
-      const a = k * Math.PI / 2;
-      const ca = Math.cos(a), sa = Math.sin(a);
-      const gix = ca * inR, giz = sa * inR;
-      const gox = ca * outR, goz = sa * outR;
-      // the outside leg must stay clear of the wall ring
-      if (!tgtIn && segDist(gox, goz, tx, tz) < wall - 1) continue;
-      const cost = posIn
-        ? Math.hypot(gix - this.pos.x, giz - this.pos.z) + Math.hypot(tx - gox, tz - goz)
-        : Math.hypot(gox - this.pos.x, goz - this.pos.z) + Math.hypot(tx - gix, tz - giz);
-      if (cost < bestCost) { bestCost = cost; best = { a, gix, giz, gox, goz }; }
+  /* Where to walk right now: straight to the target when nothing is in the way, otherwise to the
+     next corner on a route round the buildings and through the gates. */
+  nextStep(target, dt) {
+    const paths = this.world.paths;
+    this.pathTimer -= dt;
+    if (!this.path || this.pathTimer <= 0) {
+      const p = this.path;
+      const next = p && p.corners.length ? p.corners[0] : target;
+      // keep a route while it still leads to the target and its next corner is in reach
+      const good = p && Math.hypot(p.x - target.x, p.z - target.z) < 2 &&
+        paths.clear(this.pos.x, this.pos.z, next.x, next.z, 0.3);
+      if (!good) {
+        this.path = { x: target.x, z: target.z, corners: paths.route(this.pos.x, this.pos.z, target.x, target.z) || [] };
+      }
+      this.pathTimer = rand(0.4, 0.6);
     }
-    if (!best) {
-      const gate = this.world.nearestGate(tgtIn ? this.pos.x : tx, tgtIn ? this.pos.z : tz);
-      const a = Math.atan2(gate.z, gate.x);
-      const ca = Math.cos(a), sa = Math.sin(a);
-      best = { a, gix: ca * inR, giz: sa * inR, gox: ca * outR, goz: sa * outR };
-    }
-    if (posIn) {
-      // walk to the inside mouth first, then through to the outside mouth.
-      // Once at the mouth (or in the gate corridor) keep going out: no turning back.
-      const dIn = Math.hypot(best.gix - this.pos.x, best.giz - this.pos.z);
-      const atMouth = dIn <= 1.8 || (pr >= inR && dIn <= 8);
-      return atMouth ? new THREE.Vector3(best.gox, 0, best.goz) : new THREE.Vector3(best.gix, 0, best.giz);
-    }
-    // outside, heading in: go to the outside mouth first, then keep walking inward
-    const dOut = Math.hypot(best.gox - this.pos.x, best.goz - this.pos.z);
-    if (dOut > 1.8 && pr >= outR) return new THREE.Vector3(best.gox, 0, best.goz);
-    return tgtIn ? new THREE.Vector3(best.gix, 0, best.giz) : tgt;
+    const { corners } = this.path;
+    while (corners.length && Math.hypot(corners[0].x - this.pos.x, corners[0].z - this.pos.z) < 0.6) corners.shift();
+    return corners[0] || target;
   }
 
   /* ------------------------------------------------------------ per frame */
@@ -1509,14 +1476,14 @@ export class NPC {
       this.goTimer += dt;
       const tgt = this.action === 'social' && this.talkingTo && !this.talkingTo.hidden
         ? this.talkingTo.pos : this.target;
-      const done = this.moveToward(this.routeTarget(tgt), dt);
+      const done = this.moveToward(tgt, dt);
       if (done) {
         this.arrived = true;
         this.state = 'do';
         this.timer = 0;
         this.goTimer = 0;
         this.onArrive();
-      } else if (this.goTimer > Math.min(240, 30 + Math.hypot(tgt.x - this.pos.x, tgt.z - this.pos.z) * 2.2)) {
+      } else if (this.goTimer > (this.goLimit || 240)) {
         // give up on a spot we cannot reach and say so
         this.goTimer = 0;
         this.finishAction();
@@ -1534,17 +1501,22 @@ export class NPC {
       if (this.thinkTimer <= 0) this.think();
     }
 
-    // stuck detection
-    if (this.state === 'go' && this.pos.distanceTo(this.lastPos) < 0.02) {
+    // stuck detection: 3.5 s of walking that ends less than 1.4 from where it began (a tired
+    // walker covers 2.8). It looks at ground gained, not at each frame's step: steps are tiny at
+    // high frame rates, and someone jittering against a wall takes steps without getting anywhere.
+    if (this.state !== 'go' || this.pos.distanceTo(this.lastPos) > 1.4) {
+      this.stuckTimer = 0;
+      this.lastPos.copy(this.pos);
+    } else {
       this.stuckTimer += dt;
       if (this.stuckTimer > 3.5) {
         this.stuckTimer = 0;
+        // jostled into a nook with no way out: step to the nearest open ground
+        const out = this.world.paths.nearest(this.pos.x, this.pos.z);
+        if (out) { this.pos.x = out.x; this.pos.z = out.z; }
         this.finishAction();
       }
-    } else {
-      this.stuckTimer = 0;
     }
-    this.lastPos.copy(this.pos);
 
     // look at nearby player when standing
     let pose = this.action;
@@ -1701,15 +1673,15 @@ export class NPC {
         this.finishAction();
       }
     } else if (this.action === 'hunt') {
+      // A hunt is an outing, not a whole life: two kills, a three-hour chase or nightfall ends it.
+      if (this.huntKills >= 2 || this.timer > 108 || h >= 20 || h < 5) { this.endHunt(); return; }
       let m = this.hunterTarget;
       if (!m || m.dead) m = this.nearestMonster(700);
       this.hunterTarget = m;
       if (this.hp < 32) {
         // hurt badly: break off the fight and go home to heal
         this.log(`<b>${this.name}</b> was hurt in the wild and broke off the hunt.`);
-        this.hunterTarget = null;
-        this.huntSweep = null;
-        this.finishAction();
+        this.endHunt();
         return;
       }
       if (m) {
@@ -1717,7 +1689,7 @@ export class NPC {
         this.actionLabel = `hunting a ${m.name.toLowerCase()}`;
         if (d > m.cfg.reach + 1.2) {
           this.action = 'hunt';
-          this.moveToward(this.routeTarget(m.pos), dt, 1.25);
+          this.moveToward(m.pos, dt, 1.25);
           this.model.update(dt, { speed: 3.0, moving: true, action: 'walk' });
         } else {
           this.moving = false; this.curSpeed = 0;
@@ -1729,7 +1701,7 @@ export class NPC {
             this.attackTimer = 1.25;
             this.startSwing();
             const dmg = randInt(9, 15) + this.weaponDmg() + Math.round(this.traits.courage * 6);
-            m.hit(dmg, 'npc', this);
+            if (m.hit(dmg, 'npc', this)) this.huntKills = (this.huntKills || 0) + 1;
             this.needs.boredom = clamp(this.needs.boredom - 0.15, 0, 1);
             this.game.hitSpark(m.pos.clone().setY(m.pos.y + (m.type === 'golem' ? 2.4 : 1.2)), 0xffd08a, 4);
           }
@@ -1748,7 +1720,7 @@ export class NPC {
           this.huntSweep = this.world.places.hunting ? this.world.places.hunting.clone() : SPECIAL.hunting.clone();
           this.huntSweep.x += rand(-22, 22); this.huntSweep.z += rand(-22, 22);
         }
-        const done = this.moveToward(this.routeTarget(this.huntSweep), dt, 1.0);
+        const done = this.moveToward(this.huntSweep, dt, 1.0);
         this.model.update(dt, { speed: 2.0, moving: !done, action: done ? 'idle' : 'walk' });
         if (done) {
           this.huntSweep = SPECIAL.hunting.clone();
