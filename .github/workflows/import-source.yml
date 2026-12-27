@@ -1,0 +1,36 @@
+name: Import source
+
+on:
+  push:
+    paths:
+      - '.github/workflows/import-source.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download and verify the source zip
+        run: |
+          curl -fsSL -o /tmp/src.zip 'https://ashfall-download-3di3wq-preview.freebuff.site/Ashfall-source.zip'
+          echo 'b1af39daaa0023afb6f6bae3227bf7e96cb29ff9eaebe31afed335100c7f374c  /tmp/src.zip' | sha256sum -c -
+          mkdir -p /tmp/src
+          unzip -q /tmp/src.zip -d /tmp/src
+      - name: Copy the source into the repo
+        run: |
+          cp -r /tmp/src/Ashfall-source/src ./src
+          cp -r /tmp/src/Ashfall-source/vendor ./vendor
+          cp /tmp/src/Ashfall-source/index.html ./index.html
+          rm -f README.txt
+      - name: Commit and push
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Add Ashfall 3D source code (version 9)'
+          git push
