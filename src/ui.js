@@ -4,8 +4,62 @@ import { listSaves, SLOT_NAMES } from './save.js';
 import { CATEGORIES } from './chronicle.js';
 import { alignmentLabel } from './justice.js';
 import { formatTime, timeName, clamp } from './lib.js';
+import { Vector3 } from '../vendor/three.module.js';
 
 const $ = (id) => document.getElementById(id);
+const _v = new Vector3();
+
+/* Writing to the page makes the browser lay it out again, even when nothing changed.
+   Everything that runs many times a second goes through here and writes only what is new. */
+function setText(el, text) {
+  text = String(text);
+  if (el.shownText !== text) { el.shownText = text; el.textContent = text; }
+}
+
+/* A label over the world: a name, a landmark, a speech bubble. */
+class Tag {
+  constructor(parent, className) {
+    this.el = document.createElement('div');
+    this.el.className = className;
+    this.el.style.display = 'none';
+    parent.appendChild(this.el);
+    this.on = false;
+    this.html = this.at = this.opacity = '';
+  }
+
+  setHTML(html) {
+    if (html !== this.html) { this.html = html; this.el.innerHTML = html; }
+  }
+
+  show(x, y, opacity = '') {
+    const at = `translate(${Math.round(x * 2) / 2}px,${Math.round(y * 2) / 2}px) translate(-50%,-100%)`;
+    if (at !== this.at) { this.at = at; this.el.style.transform = at; }
+    if (opacity !== this.opacity) { this.opacity = opacity; this.el.style.opacity = opacity; }
+    if (!this.on) { this.on = true; this.el.style.display = 'block'; }
+  }
+
+  hide() {
+    if (this.on) { this.on = false; this.el.style.display = 'none'; }
+  }
+}
+
+/* The paper grain is a noise filter. Run it once and keep the picture, so that it does not
+   run again for every button, chip and panel the browser paints. */
+function keepPaper() {
+  const root = document.documentElement;
+  const m = getComputedStyle(root).getPropertyValue('--paper-tex').match(/url\((["']?)(data:[\s\S]*)\1\)/);
+  if (!m) return;
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = 220;
+      c.getContext('2d').drawImage(img, 0, 0, 220, 220);
+      c.toBlob((b) => { if (b) root.style.setProperty('--paper-tex', `url("${URL.createObjectURL(b)}")`); });
+    } catch (e) { /* the filter stays: slower, same look */ }
+  };
+  img.src = m[2];
+}
 
 export class UI {
   constructor(game) {
@@ -32,7 +86,8 @@ export class UI {
     this.floats = [];
     this.nameplateEls = new Map();
     this.bubbles = new Map();
-    this.lastMinimap = 0;
+    this.promptShown = null;
+    keepPaper();
 
     this.el.panelClose.addEventListener('click', () => this.close());
     this.el.panelBody.addEventListener('click', (e) => this.onPanelClick(e));
@@ -95,12 +150,12 @@ export class UI {
                       : npc.alarmRun ? 'raising the alarm'
                         : npc.fight ? 'fighting'
                           : npc.hidden ? 'asleep at home' : npc.actionLabel;
-        sub.textContent = `${npc.role} · ${doing}`;
+        setText(sub, `${npc.role} · ${doing}`);
       }
       const on = g.followTarget === npc;
       row.classList.toggle('on', on);
       const btn = row.querySelector('.oFollow');
-      if (btn) btn.textContent = on ? 'Following' : 'Follow';
+      if (btn) setText(btn, on ? 'Following' : 'Follow');
     }
     if (this.el.obsCount) this.el.obsCount.textContent = `${g.npcs.filter((n) => !n.hidden && !n.jailed && !n.dead && !n.ko).length} awake`;
   }
@@ -126,32 +181,34 @@ export class UI {
   setVitals(hp, maxHp, stamina, maxStamina) {
     const hpr = clamp(hp / maxHp, 0, 1);
     const str = clamp(stamina / maxStamina, 0, 1);
-    this.el.hpFill.style.transform = `scaleX(${hpr})`;
-    this.el.stFill.style.transform = `scaleX(${str})`;
-    this.el.hpLabel.textContent = `${Math.ceil(hp)} / ${Math.round(maxHp)}`;
-    this.el.stLabel.textContent = `Stamina ${Math.round(stamina)}`;
+    if (this.hpr !== hpr) { this.hpr = hpr; this.el.hpFill.style.transform = `scaleX(${hpr})`; }
+    if (this.str !== str) { this.str = str; this.el.stFill.style.transform = `scaleX(${str})`; }
+    setText(this.el.hpLabel, `${Math.ceil(hp)} / ${Math.round(maxHp)}`);
+    setText(this.el.stLabel, `Stamina ${Math.round(stamina)}`);
   }
 
   setGold(gold) {
-    this.el.gold.textContent = Math.floor(gold);
+    setText(this.el.gold, Math.floor(gold));
   }
 
   setClock(day, hour) {
-    this.el.clock.textContent = `Day ${day} · ${formatTime(hour)} · ${timeName(hour)}`;
+    setText(this.el.clock, `Day ${day} · ${formatTime(hour)} · ${timeName(hour)}`);
   }
 
   setWanted(days) {
     if (!this.el.wantedChip) return;
     this.el.wantedChip.classList.toggle('on', days > 0);
-    if (days > 0 && this.el.wantedDays) this.el.wantedDays.textContent = days;
+    if (days > 0 && this.el.wantedDays) setText(this.el.wantedDays, days);
   }
 
   setAlignment(score) {
     if (!this.el.alignVal) return;
-    this.el.alignVal.textContent = `${alignmentLabel(score)} ${Math.round(score)}`;
+    setText(this.el.alignVal, `${alignmentLabel(score)} ${Math.round(score)}`);
   }
 
   prompt(html) {
+    if (html === this.promptShown) return;
+    this.promptShown = html;
     if (!html) { this.el.prompt.classList.remove('show'); return; }
     this.el.prompt.innerHTML = `<kbd>E</kbd>${html}`;
     this.el.prompt.classList.add('show');
@@ -1225,13 +1282,16 @@ export class UI {
       { k: '2', glyph: '🧪', name: 'Potion', cnt: potions ? `×${potions}` : '', act: 'use' },
       { k: '3', glyph: '🏮', name: g.player.lanternOn ? 'Lantern on' : 'Lantern', cnt: lantern ? `×${lantern}` : '—', act: 'lantern' }
     ];
-    this.el.hotbar.innerHTML = items.map((it) => `
+    const html = items.map((it) => `
       <div class="slot" data-slot="${it.act}">
         <span class="kx">${it.k}</span>
         <span class="glyph">${it.glyph}</span>
         <span class="nm">${it.name}</span>
         <span class="cnt">${it.cnt}</span>
       </div>`).join('');
+    if (html === this.hotbarShown) return;
+    this.hotbarShown = html;
+    this.el.hotbar.innerHTML = html;
   }
 
   /* ------------------------------------------------------------- world labels */
@@ -1240,101 +1300,89 @@ export class UI {
     if (!npc || !text || npc.dead || npc.hidden) return;
     let b = this.bubbles.get(npc);
     if (!b) {
-      const el = document.createElement('div');
-      el.className = 'bub';
-      this.el.nameplates.appendChild(el);
-      b = { el };
+      b = { tag: new Tag(this.el.nameplates, 'bub') };
       this.bubbles.set(npc, b);
     }
     b.kind = kind;
-    b.el.className = `bub ${kind}`;
-    b.el.textContent = text;
+    b.tag.el.className = `bub ${kind}`;
+    b.tag.el.textContent = text;
     b.until = performance.now() + (kind === 'thought' ? 6500 : 5200);
   }
 
   updateNameplates(camera, width, height) {
     const g = this.game;
     const now = performance.now();
+    const ref = g.observer ? g.camera.position : g.player.pos;
+    if (this.nameplateEls.size > g.npcs.length) this.dropOldPlates();
     for (const npc of g.npcs) {
-      let el = this.nameplateEls.get(npc);
-      if (!el) {
-        el = document.createElement('div');
-        el.className = 'np';
-        this.el.nameplates.appendChild(el);
-        this.nameplateEls.set(npc, el);
+      let tag = this.nameplateEls.get(npc);
+      if (!tag) {
+        tag = new Tag(this.el.nameplates, 'np');
+        this.nameplateEls.set(npc, tag);
       }
       const bub = this.bubbles.get(npc);
-      const ref = g.observer ? g.camera.position : g.player.pos;
-      const d = Math.hypot(npc.pos.x - ref.x, npc.pos.z - ref.z);
-      if (npc.hidden || d > 42) {
-        el.style.display = 'none';
-        if (bub) bub.el.style.display = 'none';
-        continue;
-      }
-      const v = npc.pos.clone();
-      v.y += 2.1;
-      v.project(camera);
-      if (v.z > 1 || v.z < -1) {
-        el.style.display = 'none';
-        if (bub) bub.el.style.display = 'none';
+      const d = npc.hidden ? Infinity : Math.hypot(npc.pos.x - ref.x, npc.pos.z - ref.z);
+      const v = d <= 42 ? _v.copy(npc.pos) : null;
+      if (v) { v.y += 2.1; v.project(camera); }
+      if (!v || v.z > 1 || v.z < -1) {
+        tag.hide();
+        if (bub) bub.tag.hide();
         continue;
       }
       const x = (v.x * 0.5 + 0.5) * width;
       const y = (-v.y * 0.5 + 0.5) * height;
-      el.style.display = 'block';
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
-      el.style.opacity = d > 30 ? '0.35' : '0.92';
       const label = (npc.arrestRun || npc.warrant || npc.raid)
         ? npc.actionLabel
         : (npc.state === 'do' && npc.action !== 'social' ? npc.actionLabel : (npc.moving ? 'walking' : npc.actionLabel));
-      el.innerHTML = `${npc.name.split(' ')[0]}<small>${label}</small>`;
+      tag.setHTML(`${npc.name.split(' ')[0]}<small>${label}</small>`);
+      tag.show(x, y, d > 30 ? '0.35' : '0.92');
 
       if (bub) {
-        if (now <= bub.until) {
-          bub.el.style.display = 'block';
-          bub.el.style.left = `${x}px`;
-          bub.el.style.top = `${y - 34}px`;
-        } else {
-          bub.el.style.display = 'none';
-        }
+        if (now <= bub.until) bub.tag.show(x, y - 34);
+        else bub.tag.hide();
       }
     }
     this.updateLandmarks(camera, width, height);
   }
 
+  /* Travelers come and go: when one leaves town, their label goes too. */
+  dropOldPlates() {
+    const here = new Set(this.game.npcs);
+    for (const [npc, tag] of this.nameplateEls) {
+      if (here.has(npc)) continue;
+      tag.el.remove();
+      this.nameplateEls.delete(npc);
+      const bub = this.bubbles.get(npc);
+      if (bub) { bub.tag.el.remove(); this.bubbles.delete(npc); }
+    }
+  }
+
   updateLandmarks(camera, width, height) {
     if (!this.landmarkEls) {
       this.landmarkEls = {};
-      for (const key of ['workbench', 'stall', 'tavernDoor', 'bakeryDoor', 'hallDoor', 'watchtower', 'noticeboard']) {
-        const el = document.createElement('div');
-        el.className = 'np';
-        el.style.color = '#c9a86a';
-        el.style.letterSpacing = '.12em';
-        this.el.nameplates.appendChild(el);
-        this.landmarkEls[key] = el;
+      const labels = {
+        workbench: 'WORKBENCH', stall: 'MARKET', tavernDoor: 'THE GILDED STAG',
+        bakeryDoor: 'BAKERY', hallDoor: 'TOWN HALL', watchtower: 'WATCHTOWER', noticeboard: 'TOWN CHRONICLE'
+      };
+      for (const key in labels) {
+        const tag = new Tag(this.el.nameplates, 'np');
+        tag.el.style.color = '#c9a86a';
+        tag.el.style.letterSpacing = '.12em';
+        tag.setHTML(labels[key]);
+        this.landmarkEls[key] = tag;
       }
     }
-    const labels = {
-      workbench: 'WORKBENCH', stall: 'MARKET', tavernDoor: 'THE GILDED STAG',
-      bakeryDoor: 'BAKERY', hallDoor: 'TOWN HALL', watchtower: 'WATCHTOWER', noticeboard: 'TOWN CHRONICLE'
-    };
     const p0 = this.game.player.pos;
     for (const key in this.landmarkEls) {
       const p = this.game.world.places[key];
-      const el = this.landmarkEls[key];
-      if (!p) { el.style.display = 'none'; continue; }
-      const d = Math.hypot(p.x - p0.x, p.z - p0.z);
-      if (d > 38) { el.style.display = 'none'; continue; }
-      const v = p.clone();
+      const tag = this.landmarkEls[key];
+      const d = p ? Math.hypot(p.x - p0.x, p.z - p0.z) : Infinity;
+      if (d > 38) { tag.hide(); continue; }
+      const v = _v.copy(p);
       v.y += key === 'watchtower' ? 20 : key === 'noticeboard' ? 3.4 : 5.2;
       v.project(camera);
-      if (v.z > 1) { el.style.display = 'none'; continue; }
-      el.style.display = 'block';
-      el.style.opacity = d > 28 ? '0.25' : '0.55';
-      el.style.left = `${(v.x * 0.5 + 0.5) * width}px`;
-      el.style.top = `${(-v.y * 0.5 + 0.5) * height}px`;
-      el.textContent = labels[key];
+      if (v.z > 1) { tag.hide(); continue; }
+      tag.show((v.x * 0.5 + 0.5) * width, (-v.y * 0.5 + 0.5) * height, d > 28 ? '0.25' : '0.55');
     }
   }
 
@@ -1355,26 +1403,33 @@ export class UI {
       const f = this.floats[i];
       f.t += dt;
       f.pos.y += dt * 0.9;
-      const v = f.pos.clone();
-      v.project(camera);
+      const v = _v.copy(f.pos).project(camera);
       if (v.z > 1 || f.t > 1.1) {
         f.el.remove();
         this.floats.splice(i, 1);
         continue;
       }
-      f.el.style.left = `${(v.x * 0.5 + 0.5) * width}px`;
-      f.el.style.top = `${(-v.y * 0.5 + 0.5) * height}px`;
+      const x = (v.x * 0.5 + 0.5) * width, y = (-v.y * 0.5 + 0.5) * height;
+      f.el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,${(-50 - Math.min(1, f.t) * 100).toFixed(0)}%)`;
     }
   }
 
   /* ------------------------------------------------------------- map */
-  drawMinimap() {
+  /* Land, roads, houses, plots and finds. Painted again only when one of them changes. */
+  paintMapBase(W, H, scale) {
     const g = this.game;
-    const ctx = this.el.minimap.getContext('2d');
-    const W = this.el.minimap.width, H = this.el.minimap.height;
+    let key = g.world.buildings.length + '|';
+    for (const p of g.world.plots) key += `${p.owner === 'you' ? 'y' : p.owner ? 'o' : '-'}${p.built ? 1 : 0}`;
+    for (const n of g.world.nodes) key += n.active ? '1' : '0';
+    if (this.mapBase && this.mapKey === key) return this.mapBase;
+    this.mapKey = key;
+    if (!this.mapBase) {
+      this.mapBase = document.createElement('canvas');
+      this.mapBase.width = W;
+      this.mapBase.height = H;
+    }
+    const ctx = this.mapBase.getContext('2d');
     const cx = W / 2, cy = H / 2;
-    const scale = W / 760; // world units to pixels
-    ctx.clearRect(0, 0, W, H);
 
     const bg = ctx.createRadialGradient(cx, cy, 20, cx, cy, W * 0.72);
     bg.addColorStop(0, '#16201c');
@@ -1459,6 +1514,16 @@ export class UI {
       ctx.arc(x, y, 2.2, 0, 7);
       ctx.fill();
     }
+    return this.mapBase;
+  }
+
+  drawMinimap() {
+    const g = this.game;
+    const ctx = this.mapCtx || (this.mapCtx = this.el.minimap.getContext('2d'));
+    const W = this.el.minimap.width, H = this.el.minimap.height;
+    const cx = W / 2, cy = H / 2;
+    const scale = W / 760; // world units to pixels
+    ctx.drawImage(this.paintMapBase(W, H, scale), 0, 0);
 
     // monsters and wild animals
     for (const m of g.monsters) {

@@ -2,7 +2,7 @@
    The town keeps many live objects: people, shops, cases, bills, a chronicle.
    This file turns the parts that matter into plain JSON, then puts them back. */
 
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 
 export const SAVE_KEY = 'ashfall.save.v1'; // the old single save: kept so older saves still load
 const VERSION = 1;

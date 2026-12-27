@@ -1,7 +1,7 @@
 /* Morality, crimes, witnesses, bodies, investigations and trials.
    Nothing is known unless someone sees it, hears it, or finds the evidence. */
 
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { clamp, rand, randInt, pick } from './lib.js';
 import { ITEMS } from './data.js';
 import { terrainHeight } from './world.js';

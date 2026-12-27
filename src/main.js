@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { World, terrainHeight } from './world.js';
 import { Player } from './player.js';
 import { NPC } from './npc.js';
@@ -12,7 +12,14 @@ import { Justice } from './justice.js';
 import { Economy } from './economy.js';
 import { Secrets } from './secrets.js';
 import { clamp, rand, randInt, pick, formatTime } from './lib.js';
+import { configure, shadowType, updateRigs, View, AdaptiveResolution, Sparks } from './gfx.js';
 import { saveGame as writeSave, readSave, applySave, saveMeta, latestSave, deleteSave, SLOT_NAMES } from './save.js';
+
+const MENU_SPOT = new THREE.Vector3(0, 0, 30);
+const _target = new THREE.Vector3();
+const _off = new THREE.Vector3();
+const _pos = new THREE.Vector3();
+const _look = new THREE.Vector3();
 
 class Game {
   constructor() {
@@ -21,18 +28,26 @@ class Game {
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     this.mobile = !!coarse || (('ontouchstart' in window) && window.innerWidth < 1024);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.mobile, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.mobile ? 1.5 : 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    configure(this.mobile); // sets the quality level: it must come before anything is built
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.mobile, stencil: false, powerPreference: 'high-performance' });
+    if (!this.renderer.capabilities.isWebGL2) throw new Error('This browser is too old for the game: it needs WebGL 2 (OpenGL ES 3).');
+    const sharp = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.5 : 2);
+    this.resolution = new AdaptiveResolution(this.renderer, { min: this.mobile ? 0.7 : 0.8, max: sharp });
+    this.width = window.innerWidth;
+    this.height = window.innerHeight;
+    this.renderer.setPixelRatio(sharp);
+    this.renderer.setSize(this.width, this.height);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // SunShadow asks for one when it is worth it
+    this.renderer.shadowMap.type = shadowType();
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.38;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
     // 3D: a perspective camera behind the player. Zoom changes the camera distance.
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 1600);
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 1600);
     this.camera.position.set(0, 9, 40);
 
     this.items = ITEMS;
@@ -43,8 +58,10 @@ class Game {
     this.started = false;
     this.locked = false;
     this.shake = 0;
-    this.sparks = [];
-    this.damageNumbers = [];
+    this.sparks = new Sparks(this.scene);
+    this.interactTimer = 0;
+    this.drawn = 0;
+    this.frame = 0;
     this.hudTimer = 0;
     this.mapTimer = 0;
     this.shopIncomeTimer = 0;
@@ -72,6 +89,7 @@ class Game {
     this.gold = 140;
 
     this.world = new World(this.scene, { low: this.mobile });
+    this.view = new View(this.world.shadow.range);
     this.ui = new UI(this);
 
     this.player = new Player(this.scene, this.world, this);
@@ -100,6 +118,7 @@ class Game {
     this.updateContinueButton();
     this.ui.setGold(this.gold);
     this.ui.drawHotbar();
+    this.loop = () => this.animate();
     this.animate();
 
     // gently introduce the town after the first few seconds
@@ -128,9 +147,12 @@ class Game {
   /* ---------------------------------------------------------- events */
   bindEvents() {
     window.addEventListener('resize', () => {
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.width = window.innerWidth;
+      this.height = window.innerHeight;
+      this.renderer.setSize(this.width, this.height);
+      this.camera.aspect = this.width / this.height;
       this.camera.updateProjectionMatrix();
+      this.resolution.reset();
     });
 
     document.getElementById('startBtn').addEventListener('click', () => this.startGame('player'));
@@ -1207,18 +1229,7 @@ class Game {
   }
 
   hitSpark(pos, color = 0xffc080, count = 6) {
-    const geo = new THREE.SphereGeometry(0.055, 6, 4);
-    for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.copy(pos);
-      this.scene.add(mesh);
-      this.sparks.push({
-        mesh,
-        v: new THREE.Vector3(rand(-1, 1), rand(0.2, 1.6), rand(-1, 1)).multiplyScalar(rand(1.8, 4.6)),
-        life: rand(0.35, 0.6)
-      });
-    }
+    this.sparks.burst(pos, color, count);
   }
 
   /* ---------------------------------------------------------- camera */
@@ -1244,43 +1255,43 @@ class Game {
 
   updateCamera(dt) {
     if (this.observer) { this.updateObserverCamera(dt); return; }
-    const target = this.player.pos.clone().add(new THREE.Vector3(0, 1.55, 0));
-    let pos;
+    const target = _target.copy(this.player.pos);
+    target.y += 1.55;
+    const pos = _pos;
     if (!this.started) {
       const t = performance.now() * 0.00008;
-      pos = new THREE.Vector3(Math.cos(t) * 46, 20 + Math.sin(t * 1.7) * 4, Math.sin(t) * 46);
+      pos.set(Math.cos(t) * 46, 20 + Math.sin(t * 1.7) * 4, Math.sin(t) * 46);
       this.camera.position.lerp(pos, Math.min(1, dt * 2));
       this.camera.lookAt(0, 4, 0);
       return;
     }
     const cosP = Math.cos(this.cameraPitch);
-    const off = new THREE.Vector3(
+    // pull the camera in when a building or wall is in the way
+    const dir = _off.set(
       Math.sin(this.cameraYaw) * cosP * this.camDist,
       Math.sin(this.cameraPitch) * this.camDist + 0.9,
       Math.cos(this.cameraYaw) * cosP * this.camDist
-    );
-    // pull the camera in when a building or wall is in the way
-    const dir = off.clone().normalize();
+    ).normalize();
     let want = this.camDist;
     for (let i = 10; i >= 2; i--) {
       const t = (i / 10) * this.camDist;
       const px = target.x + dir.x * t, pz = target.z + dir.z * t;
       let hit = false;
       for (const c of this.world.colliders) {
-        if (Math.hypot(px - c.x, pz - c.z) < c.r + 0.5) { hit = true; break; }
+        const dx = px - c.x, dz = pz - c.z, r = c.r + 0.5;
+        if (dx * dx + dz * dz < r * r) { hit = true; break; }
       }
       if (!hit) { want = t; break; }
       want = 2.0;
     }
     const rate = want < this.camDistCur ? 18 : 4;
     this.camDistCur += (want - this.camDistCur) * Math.min(1, dt * rate);
-    pos = target.clone().addScaledVector(dir, this.camDistCur);
+    pos.copy(target).addScaledVector(dir, this.camDistCur);
     const groundY = terrainHeight(pos.x, pos.z) + 1.1;
     if (pos.y < groundY) pos.y = groundY;
 
     this.camera.position.lerp(pos, Math.min(1, dt * 14));
-    const look = target.clone().add(new THREE.Vector3(-Math.sin(this.cameraYaw) * 4, 0.2, -Math.cos(this.cameraYaw) * 4));
-    this.camera.lookAt(look);
+    this.camera.lookAt(target.x - Math.sin(this.cameraYaw) * 4, target.y + 0.2, target.z - Math.cos(this.cameraYaw) * 4);
 
     if (this.shake > 0.001) {
       this.camera.position.x += rand(-1, 1) * this.shake * 0.5;
@@ -1292,13 +1303,13 @@ class Game {
   updateObserverCamera(dt) {
     const cosP = Math.cos(this.cameraPitch);
     const d = clamp(this.camDist, this.obsZoomMin, this.obsZoomMax);
-    const off = new THREE.Vector3(
+    const off = _off.set(
       Math.sin(this.cameraYaw) * cosP * d,
       Math.sin(this.cameraPitch) * d + 1.1,
       Math.cos(this.cameraYaw) * cosP * d
     );
     const place = (look) => {
-      const pos = look.clone().add(off);
+      const pos = _pos.copy(look).add(off);
       const gy = terrainHeight(pos.x, pos.z) + 1.2;
       if (pos.y < gy) pos.y = gy;
       return pos;
@@ -1307,7 +1318,8 @@ class Game {
     if (who) {
       // remember where the followed person is, so the free camera can stay there after
       this.obsPan.set(who.pos.x, 0, who.pos.z);
-      const look = who.pos.clone().add(new THREE.Vector3(0, 1.5, 0));
+      const look = _look.copy(who.pos);
+      look.y += 1.5;
       const pos = place(look);
       if (this.cameraSnap) { this.camera.position.copy(pos); this.cameraSnap = false; }
       else this.camera.position.lerp(pos, Math.min(1, dt * 5));
@@ -1316,7 +1328,7 @@ class Game {
     }
     // free camera: look at the ground point chosen by dragging, pinch or the zoom buttons
     const gy = terrainHeight(this.obsPan.x, this.obsPan.z);
-    const look = new THREE.Vector3(this.obsPan.x, gy + 1.0, this.obsPan.z);
+    const look = _look.set(this.obsPan.x, gy + 1.0, this.obsPan.z);
     const pos = place(look);
     if (this.cameraSnap) { this.cameraSnap = false; }
     this.camera.position.copy(pos);
@@ -1325,22 +1337,10 @@ class Game {
 
   /* ---------------------------------------------------------- loop */
   animate() {
-    requestAnimationFrame(() => this.animate());
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-
-    // sparks
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const s = this.sparks[i];
-      s.life -= dt;
-      s.v.y -= dt * 6;
-      s.mesh.position.addScaledVector(s.v, dt);
-      s.mesh.material.opacity = Math.max(0, s.life * 2);
-      if (s.life <= 0) {
-        this.scene.remove(s.mesh);
-        s.mesh.material.dispose();
-        this.sparks.splice(i, 1);
-      }
-    }
+    requestAnimationFrame(this.loop);
+    const real = this.clock.getDelta();
+    const dt = Math.min(real, 0.05);
+    this.sparks.update(dt);
 
     if (this.started) {
       if (this.lastDay === null) this.lastDay = this.world.day;
@@ -1367,7 +1367,8 @@ class Game {
       this.justice.update(dt);
       this.economy.update(dt);
       this.secrets.update(dt);
-      if (!this.observer) this.updateInteraction();
+      this.interactTimer += dt;
+      if (!this.observer && this.interactTimer > 0.1) { this.interactTimer = 0; this.updateInteraction(); }
       if (this.observer) {
         this.observerTimer += dt;
         if (this.observerTimer > 0.4) {
@@ -1410,21 +1411,45 @@ class Game {
         if (this.jailTimer > 0.5) { this.jailTimer = 0; this.ui.refreshPanel(); }
       }
       this.mapTimer += dt;
-      if (this.mapTimer > 0.12) {
+      if (this.mapTimer > (this.mobile ? 0.25 : 0.12)) {
         this.mapTimer = 0;
         this.ui.drawMinimap();
       }
-      this.ui.updateNameplates(this.camera, window.innerWidth, window.innerHeight);
-      this.ui.updateFloats(dt, this.camera, window.innerWidth, window.innerHeight);
     } else {
       // menu: let the town breathe
-      this.world.update(dt, new THREE.Vector3(0, 0, 30));
+      this.world.update(dt, MENU_SPOT);
       for (const npc of this.npcs) npc.update(dt);
       for (const m of this.monsters) m.update(dt, this.player, this.world, this.camera, () => {});
     }
 
     this.updateCamera(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.draw(dt, real);
+  }
+
+  /** Draw the town, unless nobody could see it. */
+  draw(dt, real) {
+    this.frame++;
+    // The start screen covers everything. Two frames behind it get the graphics chip ready.
+    const covered = !this.started && this.drawn >= 2;
+    // On a phone an open page leaves only a thin edge of the town in view.
+    const paged = this.mobile && this.ui.open && this.frame % 4 !== 0;
+    if (covered || paged) { this.resolution.reset(); return; }
+
+    const { view, world, camera } = this;
+    const focus = !this.started ? MENU_SPOT : this.observer ? camera.position : this.player.pos;
+    view.update(camera, focus);
+    if (this.started) {
+      this.ui.updateNameplates(camera, this.width, this.height);
+      this.ui.updateFloats(dt, camera, this.width, this.height);
+    }
+    updateRigs(view);
+    world.prepare(dt, view);
+    world.shadow.request(this.renderer, camera);
+    // Build every shader now, hidden things included, so that the first sword swing does not stutter.
+    if (this.drawn === 0) this.renderer.compile(this.scene, camera);
+    this.renderer.render(this.scene, camera);
+    this.drawn++;
+    if (this.started) this.resolution.tick(real);
   }
 }
 

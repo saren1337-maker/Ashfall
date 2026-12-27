@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { createHumanoid, createWeaponProp } from './character.js';
 import { ROLE_ACTIVITY, ITEMS, RECIPES } from './data.js';
 import { nextGoal } from './goals.js';
