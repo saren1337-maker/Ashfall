@@ -4,6 +4,9 @@
 
 import * as THREE from '../vendor/three.module.js';
 import { NPCS } from './data.js';
+import { NPC } from './npc.js';
+import { Player } from './player.js';
+import { Monster } from './monster.js';
 
 export const SAVE_KEY = 'ashfall.save.v1'; // the old single save: kept so older saves still load
 const VERSION = 1;
@@ -61,11 +64,12 @@ const SKIP = new Set([
 ]);
 
 function isNpc(v) {
-  return !!v && typeof v === 'object' && v.constructor && v.constructor.name === 'NPC' && v.id;
+  // Test the class itself, not its name: the Android build shortens class names.
+  return v instanceof NPC && !!v.id;
 }
 
 function isPlayer(v) {
-  return !!v && typeof v === 'object' && v.constructor && v.constructor.name === 'Player';
+  return v instanceof Player;
 }
 
 function encode(value) {
@@ -77,7 +81,7 @@ function encode(value) {
   if (isNpc(value)) return { __npc: value.id };
   if (isPlayer(value)) return { __player: true };
   // Three.js objects and monsters hold live scene graphs: they can never go into a save
-  if (value.isObject3D || (value.constructor && value.constructor.name === 'Monster')) return undefined;
+  if (value.isObject3D || value instanceof Monster) return undefined;
   if (value instanceof Map) {
     return { __map: [...value.entries()].map(([k, v]) => [k, encode(v)]) };
   }
@@ -149,9 +153,11 @@ export function saveGame(game, slot = '1') {
   if (game.player.dead) {
     return { ok: false, msg: 'You cannot save while you are dead.' };
   }
-  const data = {
-    v: VERSION,
-    savedAt: Date.now(),
+  let data;
+  try {
+    data = {
+      v: VERSION,
+      savedAt: Date.now(),
     world: {
       day: game.world.day,
       hour: game.world.hour,
@@ -185,8 +191,13 @@ export function saveGame(game, slot = '1') {
     social: encode(game.social),
     secrets: encode(game.secrets),
     justice: encode(game.justice),
-    chronicle: encode(game.chronicle)
-  };
+      chronicle: encode(game.chronicle)
+    };
+  } catch (e) {
+    // A broken value in the town must never stop the save or the game.
+    console.error(e);
+    return { ok: false, msg: 'The save could not be written.' };
+  }
   try {
     localStorage.setItem(slotKey(slot), JSON.stringify(data));
     if (slot === '1') {
@@ -361,10 +372,17 @@ export function applySave(game, data) {
     for (const n of game.npcs) { if (n.raid) n.raid = null; }
   }
   // active arrest orders are live scene business: no one stays half-arrested after a load
-  if (game.politics) { game.politics.warrants = []; game.politics.warrantTimer = 0; }
+  if (game.politics) {
+    game.politics.warrants = [];
+    game.politics.warrantTimer = 0;
+    // an open motion of no confidence must not expire while the town sleeps
+    if (game.politics.motion && game.politics.motion.state === 'open') game.politics.motion = null;
+    if (game.politics.ensureState) game.politics.ensureState();
+  }
 
   // A bill's snapshot must stay frozen, even after a round trip through JSON.
   for (const bill of game.politics.bills || []) {
+    if (bill.state === 'open') bill.openedAt = performance.now();
     const snap = bill.proposalSnapshot;
     if (!snap) continue;
     if (snap.goal) Object.freeze(snap.goal);

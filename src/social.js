@@ -272,7 +272,10 @@ export class Social {
       return;
     }
     // news from the chronicle becomes gossip, and gossip moves opinions
-    if (this.game.chronicle && roll < 0.34) {
+    // with no mayor in office, rumors travel much faster
+    const pol = this.game.politics;
+    const gossipChance = pol && pol.vacancyActive && pol.vacancyActive() ? 0.62 : 0.34;
+    if (this.game.chronicle && roll < gossipChance) {
       const rumor = this.game.chronicle.spread(a, b);
       if (rumor) {
         this.exchange(a, b, `Have you heard? ${rumor.text}`, pick([

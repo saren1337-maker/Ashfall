@@ -611,24 +611,65 @@ export class UI {
     const watching = !!g.observer;
     let html = `<p class="note">The town hall smells of old paper and lamp oil. The council votes here, and the watch answers to whoever holds the seal.</p>`;
     if (watching) html += `<p class="note">You are watching Ashfall. The town runs on without you. Use “Play yourself” to take part.</p>`;
+    const mayorSub = p.playerMayor ? 'You hold the seal' : p.vacancy ? `the seat is empty · acting steward ${p.vacancy.steward}` : p.mayor === 'No one' ? 'the seat is empty' : 'elected by the town';
     html += `<div class="row"><div class="left"><div><div class="nm">Mayor</div>
-      <div class="sub">${p.playerMayor ? 'You hold the seal' : p.mayor === 'No one' ? 'the seat is empty' : 'elected by the town'}</div></div></div>
+      <div class="sub">${mayorSub}</div></div></div>
       <span class="val">${p.mayor}</span></div>`;
-    html += `<div class="row"><div class="left"><div><div class="nm">Next election</div>
-      <div class="sub">Day ${p.day} now · the town votes on day ${p.electionDay}</div></div></div>
+    html += `<div class="row"><div class="left"><div><div class="nm">Term</div>
+      <div class="sub">${p.termMonths} months (${p.termDays} days) · today is ${p.dateLabel}</div></div></div>
+      <span class="val">${p.term ? `term ${p.term}` : ''}</span></div>`;
+    html += `<div class="row"><div class="left"><div><div class="nm">${p.vacancy ? 'Snap election' : 'Next election'}</div>
+      <div class="sub">Day ${p.electionDay} · ${p.electionDate} · in ${p.electionInDays} day${p.electionInDays === 1 ? '' : 's'}</div></div></div>
       <span class="val">${p.running ? 'you are standing' : ''}</span></div>`;
-    if (p.candidates.length) {
-      html += `<div class="row"><div class="left"><div class="nm">Candidates</div></div><span class="val">${p.candidates.join(', ')}</span></div>`;
+    if (p.vacancy) {
+      html += `<div class="goalbox"><div class="gl">No mayor in office</div>
+        <div class="nm">${p.vacancy.steward} is acting steward</div>
+        <div class="sub" style="margin-top:4px">The watch looks the other way, rumors fly, and the snap election comes on Day ${p.vacancy.until}.</div></div>`;
+    }
+    html += `<div class="row"><div class="left" style="flex:1"><div><div class="nm">Mayor approval</div>
+      <div class="sub">${p.hasMayor ? p.approvalMood : 'No mayor holds the seal.'}</div>
+      <div class="prog"><i style="width:${p.hasMayor ? p.approval : 0}%;background:${p.approval < p.approvalThreshold ? '#c07a68' : p.approval >= 58 ? '#a8c08a' : '#c9a86a'}"></i></div></div></div>
+      <span class="val" style="color:${p.hasMayor && p.approval < p.approvalThreshold ? '#c07a68' : '#e8e2d4'}">${p.hasMayor ? p.approval + '%' : '—'}</span></div>
+      <p class="note">Approval follows laws people like, fair arrests and fines, how chest gold is spent, and kept or broken promises. Below ${p.approvalThreshold}% anyone may call a vote of no confidence.</p>`;
+    if (p.scandal) {
+      html += `<p class="note" style="color:#c07a68">Scandal: word has spread that ${p.scandal.amount} gold went missing from the town chest under ${p.scandal.byId === 'player' ? 'your' : 'the mayor\'s'} seal. ${p.scandal.witness} found the hole in the ledger.</p>`;
     }
     html += `<div class="row"><div class="left"><div><div class="nm">Town chest</div>
       <div class="sub">Fines and dues fill it. The mayor spends it on rulings.</div></div></div>
       <span class="val">${Math.floor(p.treasury)} gold</span></div>`;
+    if (p.playerMayor && !watching) {
+      html += `<div class="row"><div class="left"><div><div class="nm">Take gold in secret</div>
+        <div class="sub">Slip 20 gold from the chest into your purse. No one sees it happen. The town clerk keeps the ledger, and people talk.</div></div></div>
+        <button class="btn" data-act="embezzle" ${p.embezzleReady && p.treasury >= 20 ? '' : 'disabled'}>Skim 20g</button></div>`;
+    }
+    if (p.candidates.length) {
+      html += `<div class="row"><div class="left"><div class="nm">Candidates</div></div><span class="val">${p.candidates.join(', ')}</span></div>`;
+    }
+    if (p.motion) {
+      html += `<div class="sect">Vote of no confidence</div>
+        <div class="goalbox"><div class="gl">Motion open · ${p.motion.secondsLeft}s left</div>
+          <div class="nm">${p.motion.forV} For / ${p.motion.against} Against</div>
+          <div class="sub" style="margin-top:4px">Called by ${p.motion.byName}. If it passes, the mayor is removed and a snap election follows.</div></div>
+        ${watching ? '' : (p.motion.playerVote ? `<p class="note">You voted ${p.motion.playerVote} the motion.</p>` : `<div style="display:flex;gap:6px;margin-top:6px">
+          <button class="btn gold" data-act="motionVote" data-side="for">Vote for</button>
+          <button class="btn" data-act="motionVote" data-side="against">Vote against</button></div>`)}`;
+    } else if (p.lastMotion && p.lastMotion.state === 'failed') {
+      html += `<p class="note">A vote of no confidence failed on Day ${p.lastMotion.day} (${p.lastMotion.forV} For / ${p.lastMotion.against} Against). The mayor stays.</p>`;
+    } else if (!p.playerMayor && p.hasMayor && !p.vacancy && p.approval < p.approvalThreshold && !watching) {
+      html += `<div class="sect">Vote of no confidence</div>
+        <p class="note">Approval is ${p.approval}%, below ${p.approvalThreshold}%. The town would hear a motion to remove the mayor.</p>
+        <button class="btn gold wide" data-act="noConfidence">Call a vote of no confidence</button>`;
+    }
 
     html += `<div class="sect">Laws in force</div>`;
     if (!p.active.length) html += `<p class="note">No laws yet. The council has not agreed on anything.</p>`;
     for (const l of p.active) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${l.name}</div><div class="sub">${l.desc}</div></div></div>
-        <span class="val">day ${l.day}</span></div>`;
+      const sponsor = l.sponsorId && l.sponsorId !== 'player'
+        ? `<button class="btn" style="padding:2px 8px" data-act="viewNpc" data-id="${l.sponsorId}">${l.sponsorName}</button>`
+        : `<b style="color:var(--gold)">${l.sponsorName || 'the council'}</b>`;
+      html += `<div class="row"><div class="left"><div><div class="nm">${l.name}</div><div class="sub">${l.desc}</div>
+        <div class="sub" style="color:#8d8677">Passed Day ${l.day} · sponsor ${sponsor} · ${l.forV ?? '?'} For / ${l.against ?? '?'} Against${l.signedBy ? ` · signed by ${l.signedBy}` : ''}</div></div></div>
+        <div style="display:flex;gap:6px;align-items:center">${l.canRepeal && !watching ? `<button class="btn" data-act="repealLaw" data-id="${l.id}">Repeal</button>` : ''}<span class="val">day ${l.day}</span></div></div>`;
     }
 
     if (p.open.length) {
@@ -636,14 +677,19 @@ export class UI {
       for (const b of p.open) {
         const law = LAWS.find((l) => l.id === b.lawId);
         const votes = Object.values(b.votes);
-        const forV = votes.filter((v) => v === 'for').length;
-        const against = votes.filter((v) => v === 'against').length;
         const mine = p.playerVotes[b.id];
+        const forV = votes.filter((v) => v === 'for').length + (mine === 'for' ? 1 : 0);
+        const against = votes.filter((v) => v === 'against').length + (mine === 'against' ? 1 : 0);
         const snap = b.proposalSnapshot;
-        html += `<div class="row"><div class="left"><div><div class="nm">${law.name}</div>
+        const sponsor = b.proposer === 'player'
+          ? '<b style="color:var(--gold)">You</b>'
+          : (b.proposer ? `<button class="btn" style="padding:2px 8px" data-act="viewNpc" data-id="${b.proposer.id}">${b.proposer.name}</button>` : `<b>${b.sponsorName || 'the council'}</b>`);
+        const title = b.kind === 'repeal' ? `Repeal the ${law.name}` : law.name;
+        html += `<div class="row"><div class="left"><div><div class="nm">${title}</div>
           <div class="sub">${law.desc}</div>
+          <div class="sub">Sponsor: ${sponsor}</div>
           <div class="sub" style="color:#8d8677">Proposed while pursuing: ${snap ? snap.goal.label : 'unknown'} — ${snap ? snap.reason : 'no snapshot'}</div>
-          <div class="sub" style="color:var(--gold)">${forV} for · ${against} against · ${mine ? `you voted ${mine}` : 'your vote is open'}</div></div></div>
+          <div class="sub" style="color:var(--gold)">${forV} For / ${against} Against · ${mine ? `you voted ${mine}` : 'your vote is open'}</div></div></div>
           ${watching ? '' : `<div style="display:flex;gap:6px">
             <button class="btn" data-act="vote" data-id="${b.id}" data-side="for" ${mine ? 'disabled' : ''}>For</button>
             <button class="btn" data-act="vote" data-id="${b.id}" data-side="against" ${mine ? 'disabled' : ''}>Against</button>
@@ -657,9 +703,36 @@ export class UI {
         html += `<div class="row"><div class="left"><div><div class="nm">${l.name}</div><div class="sub">${l.desc}</div></div></div>
           <button class="btn gold" data-act="proposeLaw" data-id="${l.id}">Propose</button></div>`;
       }
+      if (p.active.some((l) => l.canRepeal)) {
+        html += `<p class="note">Or propose a repeal bill against a law in force. Use the Repeal button beside the law above.</p>`;
+      }
+    } else if (!watching && p.active.some((l) => l.canRepeal)) {
+      html += `<p class="note">You voted against a law now in force, so you may propose a repeal bill. Use the Repeal button beside that law above.</p>`;
+    }
+
+    if (p.mayorPromise) {
+      const pr = p.mayorPromise;
+      const stateText = pr.state === 'kept' ? `kept on Day ${pr.keptDay}`
+        : pr.state === 'broken' ? `broken${pr.brokenDay ? ' on Day ' + pr.brokenDay : ''}`
+          : pr.state === 'ended' ? 'unfinished — the mayor left office'
+            : `${pr.daysLeft} day${pr.daysLeft === 1 ? '' : 's'} left`;
+      html += `<div class="sect">Campaign promise</div>
+        <div class="row"><div class="left"><div><div class="nm">${pr.label}</div>
+        <div class="sub">${pr.byId === 'player' ? 'Your promise' : pr.byName + "'s promise"} · ${stateText}</div></div></div>
+        <span class="val" style="color:${pr.state === 'kept' ? '#a8c08a' : pr.state === 'broken' ? '#c07a68' : 'var(--gold)'}">${pr.state}</span></div>`;
     }
 
     html += `<div class="sect">Mayor's rulings</div>`;
+    if (p.deputies.length) {
+      html += `<div class="row"><div class="left"><div><div class="nm">Deputy watchmen on duty</div>
+        <div class="sub">${p.deputies.map((d) => `${d.name} (until day ${d.until})`).join(' · ')}</div></div></div>
+        <span class="val">${p.deputies.length}</span></div>`;
+    }
+    if (p.repairUntil > p.day) {
+      html += `<div class="row"><div class="left"><div><div class="nm">Watch house repaired</div>
+        <div class="sub">The cell locks hold until day ${p.repairUntil}</div></div></div>
+        <span class="val">until day ${p.repairUntil}</span></div>`;
+    }
     if (p.militia.length) {
       html += `<div class="row"><div class="left"><div><div class="nm">Militia under arms</div>
         <div class="sub">${p.militia.map((m) => `${m.name} (until day ${m.until})`).join(' · ')}</div></div></div>
@@ -681,6 +754,8 @@ export class UI {
       }
     } else if (p.mayor !== 'No one') {
       html += `<p class="note">${p.mayor} can order rulings from the town chest while in office.</p>`;
+    } else if (p.vacancy) {
+      html += `<p class="note">${p.vacancy.steward} keeps the hall as acting steward but cannot spend the town chest. A snap election is set for Day ${p.vacancy.until}.</p>`;
     } else {
       html += `<p class="note">No one holds the seal, so no ruling can be ordered. Win an election first.</p>`;
     }
@@ -691,9 +766,29 @@ export class UI {
       }
     }
 
+    if (p.candidatePromises.length) {
+      html += `<div class="sect">Candidates and promises</div>`;
+      for (const cp of p.candidatePromises) {
+        html += `<div class="row"><div class="left"><div><div class="nm">${cp.name}</div>
+          <div class="sub">${cp.promise ? 'Promises: ' + cp.promise : 'Has made no promise yet'}</div></div></div></div>`;
+      }
+    }
+    if (p.running && !watching && p.promiseChoices.length) {
+      html += `<div class="sect">Your campaign promise</div>
+        <p class="note">Pick one promise for the town. Deliver it after the election to win approval. Ignore it and the town loses faith.</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">`;
+      for (const c of p.promiseChoices) {
+        const idVal = c.kind === 'ruling' ? c.rulingId : c.lawId;
+        html += `<button class="btn ${c.chosen ? 'gold' : ''}" data-act="promise" data-kind="${c.kind}" data-id="${idVal}">${c.chosen ? '✓ ' : ''}${c.label}</button>`;
+      }
+      html += `</div>`;
+    }
+
     if (!p.playerMayor && !p.running && !watching) {
       html += `<div class="sect">Election</div><button class="btn gold wide" data-act="run">Stand for mayor</button>
-        <p class="note">Townsfolk vote for the candidate they like. Compliments, gifts and friendship win votes.</p>`;
+        <p class="note">Townsfolk vote for the candidate they like. Compliments, gifts and friendship win votes. A term lasts ${p.termMonths} months.</p>`;
+    } else if (!p.playerMayor && p.running && !watching) {
+      html += `<p class="note">You are a candidate. Talk to people to win their vote. The vote is held on Day ${p.electionDay} at 18:00.</p>`;
     }
 
     if (p.recent.length) {
@@ -701,8 +796,9 @@ export class UI {
       for (const b of p.recent) {
         const law = LAWS.find((l) => l.id === b.lawId);
         const snap = b.proposalSnapshot;
-        html += `<div class="row"><div class="left"><div><div class="nm">${law.name}</div>
-          <div class="sub">${b.forV} for · ${b.against} against</div>
+        const title = b.kind === 'repeal' ? `Repeal the ${law.name}` : law.name;
+        html += `<div class="row"><div class="left"><div><div class="nm">${title}</div>
+          <div class="sub">${b.forV} For / ${b.against} Against · sponsor ${b.sponsorName || 'unknown'}</div>
           <div class="sub" style="color:#8d8677">Proposed while pursuing: ${snap ? snap.goal.label : 'unknown'} — ${snap ? snap.reason : 'no snapshot'}</div></div></div>
           <span class="val" style="color:${b.state === 'passed' ? '#a8c08a' : '#c07a68'}">${b.state}</span></div>`;
       }
@@ -1121,6 +1217,12 @@ export class UI {
     else if (act === 'vote') { g.voteBill(btn.dataset.id, btn.dataset.side); }
     else if (act === 'run') { g.runForMayor(); }
     else if (act === 'proposeLaw') { g.proposeLaw(id); }
+    else if (act === 'repealLaw') { g.repealLaw(id); }
+    else if (act === 'noConfidence') { g.callNoConfidence(); }
+    else if (act === 'motionVote') { g.voteMotion(btn.dataset.side); }
+    else if (act === 'promise') { g.choosePromise(btn.dataset.kind, id); }
+    else if (act === 'embezzle') { g.embezzle(); }
+    else if (act === 'viewNpc') { g.viewNpc(id); }
     else if (act === 'hall') { g.openPanel('hall'); }
     else if (act === 'relations') { g.openPanel('relations'); }
     else if (act === 'follow') {
@@ -1169,6 +1271,11 @@ export class UI {
     const lean = [['order', npc.politics.order], ['nature', npc.politics.nature], ['trade', npc.politics.trade]]
       .sort((a, b) => b[1] - a[1])[0];
     const following = g.followTarget === npc;
+    const grudgeList = Object.entries(npc.grudges || {})
+      .filter(([, v]) => v >= 4)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([id, v]) => `${id === 'player' || id === '@player' ? 'you' : ((g.npcs.find((n) => n.id === id) || { name: 'someone' }).name.split(' ')[0])} (${Math.round(v)})`);
 
     let fam = '';
     if (s.spouse) fam += `<div class="row"><div class="left"><div class="nm">Spouse</div></div><span class="val">${s.spouse}</span></div>`;
@@ -1230,7 +1337,9 @@ export class UI {
     : '<p class="note">Nothing written about them on the board yet.</p>'}
       <div class="sect">Politics</div>
       <div class="row"><div class="left"><div><div class="nm">Cares most about ${lean[0] === 'order' ? 'order' : lean[0] === 'nature' ? 'the wilds' : 'trade'}</div>
-        <div class="sub">Ambition ${Math.round((npc.politics.ambition || 0) * 100)} · ${g.politics.mayor === npc ? 'mayor' : g.politics.candidates.includes(npc) ? 'candidate' : 'not standing'}</div></div></div></div>
+        <div class="sub">Ambition ${Math.round((npc.politics.ambition || 0) * 100)} · ${g.politics.mayor === npc ? 'mayor' : g.politics.candidates.includes(npc) ? 'candidate' : 'not standing'}</div>
+        <div class="sub">Approval of the mayor: ${g.politics.hasMayor() ? g.politics.approvalOf(npc) + '%' : 'no mayor'}</div>
+        ${grudgeList.length ? `<div class="sub">Grudges: ${grudgeList.join(' · ')}</div>` : ''}</div></div></div>
       <div style="display:flex;gap:8px;margin-top:10px">
         <button class="btn ${following ? '' : 'gold'} wide" data-act="follow" data-id="${npc.id}">${following ? 'Following — stop' : 'Follow ' + npc.name.split(' ')[0]}</button>
       </div>

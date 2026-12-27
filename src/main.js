@@ -345,7 +345,13 @@ class Game {
   }
 
   saveSlot(slot = '1') {
-    const res = writeSave(this, slot);
+    let res;
+    try {
+      res = writeSave(this, slot);
+    } catch (err) {
+      console.error(err);
+      res = { ok: false, msg: 'The save could not be written.' };
+    }
     this.saveNote = res.msg;
     this.ui.toast(res.msg);
     if (res.ok) this.ui.log(`<b>You</b> saved the town to ${SLOT_NAMES[slot] || 'a slot'} on Day ${this.world.day}.`);
@@ -375,8 +381,12 @@ class Game {
 
   autoSave() {
     if (!this.started || this.observer || this.player.dead) return;
-    const res = writeSave(this, 'auto');
-    if (res.ok) this.updateContinueButton();
+    try {
+      const res = writeSave(this, 'auto');
+      if (res.ok) this.updateContinueButton();
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   loadFromStorage(slot = null) {
@@ -1030,6 +1040,7 @@ class Game {
   runForMayor() {
     if (this.politics.playerMayor) { this.ui.toast('You are already the mayor.'); return; }
     this.politics.playerRunning = true;
+    this.politics.ensurePlayerPromise();
     this.ui.toast('You are a candidate. Talk to people to win their vote.');
     this.ui.log('<b>You</b> declared yourself a candidate for mayor.');
     this.ui.refreshPanel();
@@ -1050,6 +1061,54 @@ class Game {
     const res = this.politics.issueRuling(id, 'player');
     if (!res.ok) this.ui.toast(res.msg);
     this.ui.refreshPanel();
+  }
+
+  repealLaw(lawId) {
+    if (!this.politics.canPlayerRepeal(lawId)) {
+      this.ui.toast('You can only propose a repeal if you voted against the law, or if you are the mayor.');
+      return;
+    }
+    const law = LAWS.find((l) => l.id === lawId);
+    if (!law) return;
+    const bill = this.politics.repealBill(lawId, 'player');
+    if (bill) {
+      this.ui.toast(`Your repeal of the ${law.name} is before the council.`);
+      this.ui.refreshPanel();
+    }
+  }
+
+  callNoConfidence() {
+    const res = this.politics.callNoConfidence('player');
+    if (!res.ok) this.ui.toast(res.msg);
+    this.ui.refreshPanel();
+  }
+
+  voteMotion(side) {
+    this.politics.voteMotion(side);
+    this.ui.refreshPanel();
+  }
+
+  choosePromise(kind, id) {
+    if (!this.politics.playerRunning) { this.ui.toast('Stand for mayor first.'); return; }
+    const p = this.politics.setPlayerPromise(kind, id);
+    if (p) {
+      this.ui.toast(`Your promise: ${p.label}.`);
+      this.ui.log(`<b>You</b> promised the town: ${p.label}.`);
+      this.ui.refreshPanel();
+    }
+  }
+
+  embezzle() {
+    const res = this.politics.playerEmbezzle(20);
+    if (!res.ok) { this.ui.toast(res.msg); return; }
+    this.ui.log(`<b>You</b> slipped ${res.amount} gold from the town chest while no one was looking.`);
+    this.ui.toast(`You took ${res.amount} gold from the chest.`);
+    this.ui.refreshPanel();
+  }
+
+  viewNpc(npcId) {
+    const npc = this.npcs.find((n) => n.id === npcId);
+    if (npc) this.openPanel('npc', npc);
   }
 
   talkTo(npc) {

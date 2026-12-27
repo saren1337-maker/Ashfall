@@ -159,6 +159,7 @@ export class NPC {
       trade: ['Merchant', 'Tavern keeper'].includes(def.role) ? 0.8 : rand(0.2, 0.8),
       ambition: clamp(def.traits.sociability * 0.4 + def.traits.greed * 0.3 + rand(0, 0.35), 0, 1)
     };
+    this.grudges = {}; // political grudges: target id -> points
     this.inventory = {};
     this.hp = 100;
 
