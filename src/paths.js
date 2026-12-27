@@ -1,7 +1,12 @@
 /* Ashfall — finding a way round.
    Corner points are set out around every building, bench and gate, and linked wherever a person can
    walk straight from one to the next. A route is the shortest chain of corners from here to there.
-   It is all worked out once, when the town is built: nothing that blocks the way moves after that. */
+   It is all worked out once, when the town is built: nothing that blocks the way moves after that.
+
+   A phone is ten times slower at this than a desktop, or more, and a frame has 16 ms in all. What
+   keeps it cheap: the corners are linked a few at a time while the start screen shows (prepare),
+   whatever blocked the last line is tried first on the next one, because it is usually the same
+   building, and a route only looks at corners that could lie on a shorter way. */
 
 const ROOM = 0.5;   // a person is 0.4 from middle to edge: keep a little more than that clear
 const BAND = 1.4;   // the same for the town wall, which is 0.9 from middle to edge
@@ -28,16 +33,67 @@ function lines2(ax, az, bx, bz, cx, cz, dx, dz) {
   );
 }
 
+/** Hands back the lowest key first (a binary heap). */
+class Queue {
+  constructor() { this.keys = []; this.items = []; }
+  get size() { return this.keys.length; }
+  get low() { return this.keys[0]; }
+
+  add(key, item) {
+    const { keys, items } = this;
+    let i = keys.length;
+    while (i > 0) {
+      const up = (i - 1) >> 1;
+      if (keys[up] <= key) break;
+      keys[i] = keys[up]; items[i] = items[up];
+      i = up;
+    }
+    keys[i] = key; items[i] = item;
+  }
+
+  take() {
+    const { keys, items } = this;
+    const first = items[0], key = keys.pop(), item = items.pop(), n = keys.length;
+    if (!n) return first;
+    let i = 0;
+    for (;;) {
+      let k = 2 * i + 1;
+      if (k >= n) break;
+      if (k + 1 < n && keys[k + 1] < keys[k]) k++;
+      if (keys[k] >= key) break;
+      keys[i] = keys[k]; items[i] = items[k];
+      i = k;
+    }
+    keys[i] = key; items[i] = item;
+    return first;
+  }
+}
+
 export class Paths {
   /** circles: [{x, z, r}], walls: [[ax, az, bx, bz]], ring: { r, isGate(angle), gateHalf } */
   constructor(circles, walls, ring) {
-    this.circles = circles.map((c) => ({ x: c.x, z: c.z, r: c.r }));
-    this.walls = walls;
+    this.circles = circles.map((c) => ({ x: c.x, z: c.z, r: c.r })).sort((a, b) => b.r - a.r);
+    // each wall with its middle and half its length: most lines pass too far off to need a closer look
+    this.walls = walls.map(([ax, az, bx, bz]) => ({
+      ax, az, bx, bz, x: (ax + bx) / 2, z: (az + bz) / 2, half: Math.hypot(bx - ax, bz - az) / 2
+    }));
     this.ring = ring;
+    this.lastCircle = 0;
+    this.lastWall = 0;
     this.corners = [];
-    this.links = [];
     this.setCorners();
-    this.linkCorners();
+    this.links = this.corners.map(() => []);
+    this.linked = 0;     // corners linked to all the others so far
+    this.ready = false;  // no one can ask for a route before this
+  }
+
+  /** Link corners for about this many milliseconds. Call it until `ready`. */
+  prepare(budget = Infinity) {
+    const end = performance.now() + budget;
+    while (!this.ready && performance.now() < end) {
+      if (this.linked < this.corners.length) this.linkCorner(this.linked++);
+      else { this.dropNooks(); this.ready = true; }
+    }
   }
 
   /* ---------------------------------------------------------- what is in the way */
@@ -48,21 +104,37 @@ export class Paths {
       const dx = x - c.x, dz = z - c.z, need = c.r + ROOM;
       if (dx * dx + dz * dz < need * need) return false;
     }
-    for (const w of this.walls) if (toLine2(x, z, w[0], w[1], w[2], w[3]) < ROOM * ROOM) return false;
+    for (const w of this.walls) if (toLine2(x, z, w.ax, w.az, w.bx, w.bz) < ROOM * ROOM) return false;
     return !this.inWall(x, z);
   }
 
   inWall(x, z) {
-    return Math.abs(Math.hypot(x, z) - this.ring.r) < BAND && !this.ring.isGate(Math.atan2(z, x));
+    const inner = this.ring.r - BAND, outer = this.ring.r + BAND, d2 = x * x + z * z;
+    return d2 > inner * inner && d2 < outer * outer && !this.ring.isGate(Math.atan2(z, x));
+  }
+
+  circleBlocks(c, ax, az, bx, bz, room) {
+    const need = c.r + room;
+    return toLine2(c.x, c.z, ax, az, bx, bz) < need * need;
+  }
+
+  wallBlocks(w, ax, az, bx, bz, room) {
+    const near = w.half + room;
+    return toLine2(w.x, w.z, ax, az, bx, bz) < near * near &&
+      lines2(ax, az, bx, bz, w.ax, w.az, w.bx, w.bz) < room * room;
   }
 
   /** Can someone walk straight from A to B? */
   clear(ax, az, bx, bz, room = ROOM) {
-    for (const c of this.circles) {
-      const need = c.r + room;
-      if (toLine2(c.x, c.z, ax, az, bx, bz) < need * need) return false;
+    const { circles, walls } = this;
+    if (circles.length && this.circleBlocks(circles[this.lastCircle], ax, az, bx, bz, room)) return false;
+    if (walls.length && this.wallBlocks(walls[this.lastWall], ax, az, bx, bz, room)) return false;
+    for (let i = 0; i < circles.length; i++) {
+      if (this.circleBlocks(circles[i], ax, az, bx, bz, room)) { this.lastCircle = i; return false; }
     }
-    for (const w of this.walls) if (lines2(ax, az, bx, bz, w[0], w[1], w[2], w[3]) < room * room) return false;
+    for (let i = 0; i < walls.length; i++) {
+      if (this.wallBlocks(walls[i], ax, az, bx, bz, room)) { this.lastWall = i; return false; }
+    }
     return this.clearOfWall(ax, az, bx, bz);
   }
 
@@ -71,11 +143,22 @@ export class Paths {
     if (Math.max(ax * ax + az * az, bx * bx + bz * bz) < inner * inner) return true;
     if (toLine2(0, 0, ax, az, bx, bz) > outer * outer) return true;
     // it touches the wall somewhere: every such place must be a gate
-    const len = Math.hypot(bx - ax, bz - az), n = Math.ceil(len / 0.5) || 1;
-    for (let i = 0; i <= n; i++) {
-      if (this.inWall(ax + (bx - ax) * i / n, az + (bz - az) * i / n)) return false;
-    }
-    return true;
+    const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+    const n = Math.ceil(Math.sqrt(len2) / 0.5) || 1;
+    const gates = (from, to) => {
+      const last = Math.min(n, Math.ceil(to * n));
+      for (let i = Math.max(0, Math.floor(from * n)); i <= last; i++) {
+        if (this.inWall(ax + dx * i / n, az + dz * i / n)) return false;
+      }
+      return true;
+    };
+    if (!len2) return gates(0, 1);
+    // look only where the line is inside the wall: on its way in, and on its way out again
+    const mid = -(ax * dx + az * dz) / len2, off2 = ax * ax + az * az - mid * mid * len2;
+    const far = Math.sqrt(Math.max(0, outer * outer - off2) / len2);
+    if (off2 >= inner * inner) return gates(mid - far, mid + far);
+    const near = Math.sqrt((inner * inner - off2) / len2);
+    return gates(mid - far, mid - near) && gates(mid + near, mid + far);
   }
 
   /* ---------------------------------------------------------- the map of corners */
@@ -90,7 +173,7 @@ export class Paths {
       }
     };
     for (const c of this.circles) around(c.x, c.z, c.r);
-    for (const w of this.walls) { around(w[0], w[1], 0); around(w[2], w[3], 0); }
+    for (const w of this.walls) { around(w.ax, w.az, 0); around(w.bx, w.bz, 0); }
     const R = this.ring.r, n = 24;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;
@@ -108,19 +191,20 @@ export class Paths {
     if (this.free(x, z)) this.corners.push({ x, z });
   }
 
-  linkCorners() {
-    let all = this.corners;
-    let links = all.map(() => []);
-    for (let i = 0; i < all.length; i++) {
-      for (let j = i + 1; j < all.length; j++) {
-        const a = all[i], b = all[j];
-        if (!this.clear(a.x, a.z, b.x, b.z)) continue;
-        const d = Math.hypot(a.x - b.x, a.z - b.z);
-        links[i].push([j, d]);
-        links[j].push([i, d]);
-      }
+  linkCorner(i) {
+    const { corners: all, links } = this, a = all[i];
+    for (let j = i + 1; j < all.length; j++) {
+      const b = all[j];
+      if (!this.clear(a.x, a.z, b.x, b.z)) continue;
+      const d = Math.hypot(a.x - b.x, a.z - b.z);
+      links[i].push([j, d]);
+      links[j].push([i, d]);
     }
-    // keep the largest connected part: a corner in a sealed nook leads nowhere
+  }
+
+  /** Keep the largest connected part: a corner in a sealed nook leads nowhere. */
+  dropNooks() {
+    const { corners: all, links } = this;
     const part = new Int32Array(all.length).fill(-1);
     let best = -1, bestSize = 0;
     for (let i = 0; i < all.length; i++) {
@@ -171,29 +255,43 @@ export class Paths {
     if (!from || !to) return null;
     if (this.clear(from.x, from.z, to.x, to.z)) return [from, to];
 
-    const n = this.corners.length;
+    const { corners, links } = this, n = corners.length;
     const cost = new Float64Array(n).fill(Infinity), left = new Float64Array(n);
     const back = new Int32Array(n).fill(-1), done = new Uint8Array(n);
+    // Every corner starts as a straight walk from here, checked only if its turn comes (~i marks these).
+    const queue = new Queue();
     for (let i = 0; i < n; i++) {
-      const c = this.corners[i];
+      const c = corners[i];
       left[i] = Math.hypot(c.x - to.x, c.z - to.z);
-      if (this.clear(from.x, from.z, c.x, c.z)) cost[i] = Math.hypot(c.x - from.x, c.z - from.z);
+      queue.add(Math.hypot(c.x - from.x, c.z - from.z) + left[i], ~i);
     }
     let last = -1, total = Infinity;
-    for (;;) {
-      let i = -1, low = total;
-      for (let k = 0; k < n; k++) if (!done[k] && cost[k] + left[k] < low) { low = cost[k] + left[k]; i = k; }
-      if (i < 0) break;
+    while (queue.size && queue.low < total) {
+      let i = queue.take();
+      const straight = i < 0;
+      if (straight) i = ~i;
+      if (done[i]) continue;
+      const c = corners[i];
+      if (straight) {
+        if (!this.clear(from.x, from.z, c.x, c.z)) continue;
+        cost[i] = Math.hypot(c.x - from.x, c.z - from.z);
+        back[i] = -1;
+      }
       done[i] = 1;
-      const c = this.corners[i];
-      if (this.clear(c.x, c.z, to.x, to.z)) { total = cost[i] + left[i]; last = i; continue; }
-      for (const [j, d] of this.links[i]) {
-        if (cost[i] + d < cost[j]) { cost[j] = cost[i] + d; back[j] = i; }
+      if (this.clear(c.x, c.z, to.x, to.z)) {
+        if (cost[i] + left[i] < total) { total = cost[i] + left[i]; last = i; }
+        continue;
+      }
+      for (const [j, d] of links[i]) {
+        if (done[j] || cost[i] + d >= cost[j]) continue;
+        cost[j] = cost[i] + d;
+        back[j] = i;
+        queue.add(cost[j] + left[j], j);
       }
     }
     if (last < 0) return null;
     const out = [to];
-    for (let i = last; i >= 0; i = back[i]) out.push(this.corners[i]);
+    for (let i = last; i >= 0; i = back[i]) out.push(corners[i]);
     out.push(from);
     return out.reverse();
   }
