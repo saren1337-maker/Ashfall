@@ -98,6 +98,8 @@ export class World {
     this.dayLength = 36;          // real seconds per game hour
     this.colliders = [];
     this.walls = [];              // the walls of open buildings, for finding a way round them
+    this.counters = [];           // tables and bars the townsfolk walk round
+    this.workSpots = [];          // the exact places to stand behind them
     this.glow = new Set();         // paints that light up at night
     this.still = new THREE.Group(); // everything that never moves, until it is baked
     this.lampLights = [];
@@ -125,6 +127,7 @@ export class World {
     this.buildTerrain();
     yield;
     this.buildTown();
+    this.buildTufts();
     yield 'shaders';
     this.buildTrees();
     this.buildWall();
@@ -133,7 +136,7 @@ export class World {
     yield;
     this.buildField();
     this.buildBanditCamp();
-    this.paths = new Paths(this.colliders, this.walls, {
+    this.paths = new Paths([...this.colliders, ...this.counters], this.walls, {
       r: MAP.wallR, gateHalf: MAP.gateHalf, isGate: (a) => this.isGateAngle(a)
     });
     yield;
@@ -350,8 +353,10 @@ export class World {
         this.scene.add(ground);
       }
     }
+  }
 
-    // subtle grass tufts near town
+  /* subtle grass tufts near town, but not up through the floors */
+  buildTufts() {
     const blade = new THREE.BufferGeometry();
     const verts = [];
     for (let b = 0; b < 3; b++) {
@@ -375,6 +380,7 @@ export class World {
       const a = Math.random() * TAU;
       const r = 24 + Math.random() * 190;
       const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (this.indoors(x, z)) continue;
       const y = terrainHeight(x, z);
       p.set(x, y, z);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * TAU);
@@ -579,7 +585,7 @@ export class World {
       floorTex.needsUpdate = true;
       floorTex.repeat.set(5, 4);
       const floor = box(w + 1, 0.35, d + 1, mat({ map: floorTex, color: '#a8a196' }));
-      floor.position.y = 0.17;
+      floor.position.y = -0.07; // people stand on the ground: a higher floor would hide their feet
       floor.receiveShadow = true;
       g.add(floor);
 
@@ -620,8 +626,8 @@ export class World {
       g.add(ridge);
 
       // forge
-      const forgeBase = box(3.4, 1.5, 2.6, mat({ map: stone, color: '#6f6a62' }));
-      forgeBase.position.set(-6.2, 0.95, -4.4);
+      const forgeBase = box(3.4, 1.7, 2.6, mat({ map: stone, color: '#6f6a62' }));
+      forgeBase.position.set(-6.2, 0.85, -4.4);
       forgeBase.castShadow = true;
       g.add(forgeBase);
       const fireMat = mat({
@@ -643,41 +649,46 @@ export class World {
       hood.castShadow = true;
       g.add(hood);
 
-      // anvil
-      const stump = new THREE.Mesh(cylGeo(0.5, 0.6, 0.9, 10), mat({ map: wood, color: '#6b5335' }));
-      stump.position.set(-1.5, 1.1, -3.4);
+      // anvil: its top is where the smith's hammer comes down, with a hot iron on it
+      const stump = new THREE.Mesh(cylGeo(0.3, 0.36, 0.52, 10), mat({ map: wood, color: '#6b5335' }));
+      stump.position.set(-1.5, 0.35, -2.55);
+      stump.castShadow = true;
       g.add(stump);
-      const anvil = box(1.5, 0.45, 0.7, mat({ color: '#3d3f42', metalness: 0.8, roughness: 0.45 }));
-      anvil.position.set(-1.5, 1.85, -3.4);
+      const anvil = box(0.8, 0.24, 0.34, mat({ color: '#3d3f42', metalness: 0.8, roughness: 0.45 }));
+      anvil.position.set(-1.5, 0.72, -2.55);
       anvil.castShadow = true;
       g.add(anvil);
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.8, 10), anvil.material);
-      horn.rotation.z = -Math.PI / 2;
-      horn.position.set(-2.4, 1.85, -3.4);
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.38, 10), anvil.material);
+      horn.rotation.z = Math.PI / 2;
+      horn.position.set(-2.08, 0.75, -2.55);
       g.add(horn);
+      const iron = box(0.5, 0.035, 0.06, fireMat);
+      iron.position.set(-1.45, 0.858, -2.5);
+      iron.rotation.y = 0.35;
+      g.add(iron);
 
       // workbench (the crafting station)
       const benchTop = box(5.4, 0.28, 1.9, mat({ map: wood, color: '#8a6a42', roughness: 0.85 }));
-      benchTop.position.set(2.0, 1.55, 1.6);
+      benchTop.position.set(2.0, 0.86, 1.6);
       benchTop.castShadow = true;
       benchTop.receiveShadow = true;
       g.add(benchTop);
       for (const [x, z] of [[-0.4, 0.9], [4.4, 0.9], [-0.4, 2.3], [4.4, 2.3]]) {
-        const leg = box(0.22, 1.55, 0.22, mat({ map: wood, color: '#6b5335' }));
-        leg.position.set(x, 0.78, z);
+        const leg = box(0.22, 0.74, 0.22, mat({ map: wood, color: '#6b5335' }));
+        leg.position.set(x, 0.37, z);
         g.add(leg);
       }
       // tools on the bench
       const hammerHead = box(0.55, 0.28, 0.28, mat({ color: '#4a4c50', metalness: 0.85, roughness: 0.35 }));
-      hammerHead.position.set(1.2, 1.82, 1.5);
+      hammerHead.position.set(1.2, 1.13, 1.5);
       hammerHead.rotation.y = 0.5;
       const hammerGrip = box(0.1, 0.1, 1.0, mat({ map: wood, color: '#7a5a34' }));
-      hammerGrip.position.set(1.55, 1.79, 1.9);
+      hammerGrip.position.set(1.55, 1.1, 1.9);
       hammerGrip.rotation.y = 0.5;
       g.add(hammerHead, hammerGrip);
       for (let i = 0; i < 3; i++) {
         const tool = box(0.08, 0.06, 0.8, mat({ color: '#6a6c70', metalness: 0.7, roughness: 0.4 }));
-        tool.position.set(3.4 + i * 0.22, 1.75, 1.5);
+        tool.position.set(3.4 + i * 0.22, 1.06, 1.5);
         tool.rotation.y = rand(-0.3, 0.3);
         g.add(tool);
       }
@@ -726,6 +737,7 @@ export class World {
       this.places.workbench = new THREE.Vector3(px + Math.sin(rot) * 2.0 + Math.cos(rot) * 2.0, 0, pz + Math.cos(rot) * 2.0 - Math.sin(rot) * 2.0);
       // the blacksmith works at the anvil, facing the back wall of the open forge
       this.places.anvil = this.localPoint(px, pz, rot, -1.5, -1.9);
+      this.workSpots.push(this.places.anvil);
       this.workYaws.workshop = rot + Math.PI;
     }
 
@@ -742,6 +754,8 @@ export class World {
       this.furnishTavern(g);
       this.places.tavernWork = this.localPoint(-46, -18, rot, 0, -2.8);
       this.workYaws.tavern = rot;
+      this.workSpots.push(this.places.tavernWork);
+      this.counter(-46, -18, rot, -0.95, 9, 0.9);
     }
 
     // ---- bakery (open front so you can see the baker kneading at the table)
@@ -757,6 +771,8 @@ export class World {
       this.furnishBakery(g);
       this.places.bakeryWork = this.localPoint(28, -30, rot, 0, -0.1);
       this.workYaws.bakery = rot;
+      this.workSpots.push(this.places.bakeryWork);
+      this.counter(28, -30, rot, 1.05, 4.2, 0.85);
     }
 
     // ---- town hall (open front so you can see the scholar writing at her desk)
@@ -772,6 +788,8 @@ export class World {
       this.furnishHall(g);
       this.places.hallWork = this.localPoint(6, -52, rot, 0, -0.3);
       this.workYaws.hall = rot;
+      this.workSpots.push(this.places.hallWork);
+      this.counter(6, -52, rot, 0.95, 4.2, 0.95);
     }
 
     // ---- market stall
@@ -809,10 +827,11 @@ export class World {
 
     // ---- the weaver's loom, in the open yard just north of houseA and clear of the tavern
     {
-      const lx = -58, lz = -6.5;
+      const lx = -56.24, lz = -6.3;
       const lrot = Math.atan2(58, 6.5);
       this.makeLoom(lx, lz, lrot);
-      this.places.weaverWork = this.localPoint(lx, lz, lrot, 0, 1.9);
+      this.places.weaverWork = this.localPoint(lx, lz, lrot, 0, 0.58);
+      this.workSpots.push(this.places.weaverWork);
       this.workYaws.weaverWork = Math.atan2(lx - this.places.weaverWork.x, lz - this.places.weaverWork.z);
     }
 
@@ -872,6 +891,14 @@ export class World {
     this.buildings.push({ name, x, z, rot, w, d });
   }
 
+  /** Is this spot on the floor of a building? */
+  indoors(x, z) {
+    return this.buildings.some((b) => {
+      const dx = x - b.x, dz = z - b.z, cs = Math.cos(b.rot), sn = Math.sin(b.rot);
+      return Math.abs(dx * cs - dz * sn) < b.w / 2 + 0.6 && Math.abs(dx * sn + dz * cs) < b.d / 2 + 0.6;
+    });
+  }
+
   /* A wall of an open building, from A to B in the building's own coordinates. */
   wallLine(x, z, rot, ax, az, bx, bz) {
     const a = this.localPoint(x, z, rot, ax, az), b = this.localPoint(x, z, rot, bx, bz);
@@ -885,6 +912,16 @@ export class World {
   /* Local (building) coordinates to world ground coordinates. */
   localPoint(x, z, rot, lx, lz) {
     return new THREE.Vector3(x + lx * Math.cos(rot) + lz * Math.sin(rot), 0, z - lx * Math.sin(rot) + lz * Math.cos(rot));
+  }
+
+  /** A long table inside a building: `lz` in front of its middle, `w` wide, `r` from middle to edge.
+      The townsfolk find a way round it. It does not stop the player. */
+  counter(x, z, rot, lz, w, r) {
+    const n = Math.ceil((w - 2 * r) / (r * 1.6)) + 1;
+    for (let i = 0; i < n; i++) {
+      const p = this.localPoint(x, z, rot, (i / (n - 1) - 0.5) * (w - 2 * r), lz);
+      this.counters.push({ x: p.x, z: p.z, r });
+    }
   }
 
   makeHouse(o) {
@@ -1166,18 +1203,19 @@ export class World {
     add(ovenLight, -4.6, f + 1.8, -2.4);
     this.lights.adopt(ovenLight);
     add(box(0.8, 5.2, 0.8, ovenStone), -4.6, f + 4.0, -5.2);
-    // long work table in front of the baker
-    add(box(4.2, 0.22, 1.7, woodT), 0, f + 1.1, 1.55);
-    for (const [tx, tz] of [[-1.8, 0.85], [1.8, 0.85], [-1.8, 2.25], [1.8, 2.25]]) add(box(0.18, 1.0, 0.18, woodT), tx, f + 0.55, tz);
+    // long work table in front of the baker: waist high, its edge within her reach
+    const top = f + 0.83;
+    add(box(4.2, 0.22, 1.7, woodT), 0, top - 0.11, 1.05);
+    for (const [tx, tz] of [[-1.8, 0.35], [1.8, 0.35], [-1.8, 1.75], [1.8, 1.75]]) add(box(0.18, 0.64, 0.18, woodT), tx, f + 0.32, tz);
     const dough = mat({ color: '#efe2c6', roughness: 0.9 });
-    for (const [dx, dz, s] of [[-1.1, 1.5, 0.42], [-0.35, 1.65, 0.36], [0.5, 1.45, 0.45], [1.3, 1.7, 0.34]]) {
+    for (const [dx, dz, s] of [[-1.4, 1.0, 0.42], [-0.8, 1.45, 0.34], [0.95, 1.1, 0.45], [1.65, 1.45, 0.3], [0, 0.44, 0.2]]) {
       const lump = new THREE.Mesh(new THREE.SphereGeometry(s, 12, 8), dough);
       lump.scale.y = 0.62;
-      add(lump, dx, f + 1.42, dz);
+      add(lump, dx, top + s * 0.55, dz);
     }
     const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.0, 10), woodT);
     pin.rotation.z = Math.PI / 2;
-    add(pin, -0.85, f + 1.3, 1.2);
+    add(pin, -0.95, top + 0.08, 0.42);
     const crust = mat({ color: '#b9793f', roughness: 0.85 });
     for (let i = 0; i < 5; i++) {
       const loaf = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), crust);
@@ -1248,20 +1286,21 @@ export class World {
     const dark = mat({ map: TEX.wood(), color: '#4a3620', roughness: 0.9 });
     const add = (mesh, x, y, z) => { mesh.position.set(x, y, z); g.add(mesh); return mesh; };
     const f = 0.1;
-    // scholar's desk
-    add(box(4.2, 0.24, 1.9, woodT), 0, f + 1.12, 1.5);
-    for (const [dx, dz] of [[-1.85, 0.75], [1.85, 0.75], [-1.85, 2.25], [1.85, 2.25]]) add(box(0.22, 1.05, 0.22, dark), dx, f + 0.55, dz);
+    // scholar's desk: waist high, its edge within her reach
+    const top = f + 0.83;
+    add(box(4.2, 0.24, 1.9, woodT), 0, top - 0.12, 0.95);
+    for (const [dx, dz] of [[-1.85, 0.2], [1.85, 0.2], [-1.85, 1.7], [1.85, 1.7]]) add(box(0.22, 0.62, 0.22, dark), dx, f + 0.31, dz);
     const paper = mat({ color: '#efe4c8', roughness: 0.9 });
-    for (const [px, pz, ry] of [[-1.2, 1.6, 0.2], [0.3, 1.45, -0.12], [1.2, 1.7, 0.35], [-0.3, 1.85, 0.05]]) {
+    for (const [px, pz, ry] of [[-1.2, 1.05, 0.2], [0, 0.55, -0.06], [1.25, 1.15, 0.35], [-0.3, 1.32, 0.05]]) {
       const sheet = box(0.75, 0.04, 1.0, paper);
       sheet.rotation.y = ry;
-      add(sheet, px, f + 1.27, pz);
+      add(sheet, px, top + 0.03, pz);
     }
     const ink = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.26, 8), mat({ color: '#1c1a1a' }));
-    add(ink, 0.95, f + 1.37, 1.3);
+    add(ink, 0.6, top + 0.13, 0.5);
     const quill = box(0.05, 0.42, 0.05, mat({ color: '#e6dcc0' }));
     quill.rotation.z = 0.3;
-    add(quill, 1.05, f + 1.6, 1.3);
+    add(quill, 0.67, top + 0.36, 0.5);
     // records shelves along the back wall and side walls
     for (const sx of [-7.2, -2.4, 2.4, 7.2]) add(box(3.6, 0.2, 1.1, dark), sx, f + 2.5, -6.9);
     for (const sx of [-7.2, -2.4, 2.4, 7.2]) {
@@ -1298,7 +1337,11 @@ export class World {
       g.add(thread);
     }
     this.still.add(g);
-    this.colliders.push({ x, z, r: 1.2, tag: 'loom' });
+    // the posts and the middle: the weaver stands between the front posts, with her hands on the threads
+    for (const [px, r] of [[-1.15, 0.6], [0, 0.25], [1.15, 0.6]]) {
+      const p = this.localPoint(x, z, rot, px, px ? 0 : -0.1);
+      this.colliders.push({ x: p.x, z: p.z, r, tag: 'loom' });
+    }
   }
 
   makeFountain() {

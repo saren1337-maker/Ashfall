@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { createHumanoid, createSword } from './character.js';
+import { createHumanoid, createSword, holdWeapon } from './character.js';
 import { clamp, lerp, rand, TAU, mat } from './lib.js';
 import { bakeGroup } from './gfx.js';
 import { terrainHeight } from './world.js';
@@ -18,9 +18,7 @@ export class Player {
 
     const swordMat = mat({ color: '#dbe2ea', metalness: 0.45, roughness: 0.3 });
     this.sword = createSword(swordMat);
-    this.sword.position.set(0, -0.29, 0.04);
-    this.sword.rotation.set(2.95, 0, -0.22);
-    this.model.parts.armR.elbow.add(this.sword);
+    holdWeapon(this.model, this.sword);
 
     this.pos = new THREE.Vector3(0, 0, 30);
     this.pos.y = terrainHeight(this.pos.x, this.pos.z);
@@ -229,7 +227,7 @@ export class Player {
       const swing = Math.sin(p * Math.PI);
       this.model.parts.armR.shoulder.rotation.x = -0.4 - swing * 2.0;
       this.model.parts.armR.shoulder.rotation.z = -0.35 - swing * 0.35;
-      this.model.parts.armR.elbow.rotation.x = 0.35 + swing * 0.5;
+      this.model.parts.armR.elbow.rotation.x = -0.35 - swing * 0.5;
       this.model.parts.hips.rotation.y = swing * 0.35;
       this.model.parts.armL.shoulder.rotation.x = swing * 0.7;
       this.slash.visible = true;

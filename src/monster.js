@@ -617,7 +617,7 @@ export class Monster {
       this.parts.arms.forEach((a, i) => {
         const ph = this.anim * 3.2 + i * Math.PI;
         a.shoulder.rotation.x = Math.sin(ph) * (this.moving ? 0.3 : 0.04);
-        a.elbow.rotation.x = 0.12;
+        a.elbow.rotation.x = -0.12;
       });
       this.parts.head.rotation.y = Math.sin(this.anim * 0.6) * 0.15;
       this.body.rotation.z = walk * 0.015;
@@ -628,7 +628,7 @@ export class Monster {
       const l = Math.max(0, this.attackLunge);
       if (this.type === 'golem') {
         this.parts.arms[0].shoulder.rotation.x = -1.6 * l;
-        this.parts.arms[0].elbow.rotation.x = 0.4;
+        this.parts.arms[0].elbow.rotation.x = -0.4;
       } else if (quad) {
         this.body.position.y += l * 0.16;
         if (this.parts.head) this.parts.head.rotation.x = -0.5 * l;

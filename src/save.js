@@ -58,7 +58,7 @@ export function latestSave() {
 const SKIP = new Set([
   'game', 'world', 'scene', 'ui', 'player', 'npcs', 'monsters',
   'model', 'root', 'mesh', 'group', 'bar', 'light', 'lampMesh', 'sword', 'slash',
-  'weaponMesh', 'bubble', 'path',
+  'weaponMesh', 'toolMesh', 'bubble', 'path',
   'camera', 'renderer', 'canvas', 'signMat', 'signTex', 'claimedPlot', '_tmp',
   'items', 'recipes', 'shopStock', 'hunterTarget', 'arrestRun', 'warrant'
 ]);
