@@ -1,17 +1,18 @@
 import * as THREE from '../vendor/three.module.js';
 import {
-  TEX, mat, rand, randInt, pick, clamp, lerp, smoothstep, fbm, noise2,
+  TEX, mat, rand, randInt, pick, clamp, lerp, smoothstep,
   ellipsoidGeo, rockGeo, cylGeo, latheGeo, leafGeo, TAU
 } from './lib.js';
 import {
   bakeStatic, bakeGroup, buildTextureArray, registerLayer, setGlow, freeze, InstanceGroup, LightPool, SunShadow
 } from './gfx.js';
 import { Paths } from './paths.js';
+import { MAP, GROUND_SIZE, shapeHeight, shapeGround } from './ground.js';
 
-export const MAP = { half: 430, townR: 122, wallR: 106, gateHalf: 0.13 };
+export { MAP };
 
 /* ------------------------------------------------------------- terrain */
-const GROUND = { size: 900, seg: 0, n: 0, h: null };
+const GROUND = { size: GROUND_SIZE, seg: 0, n: 0, h: null };
 
 /** Height of the ground. Reads the very triangles that are drawn, so feet meet the grass. */
 export function terrainHeight(x, z) {
@@ -26,20 +27,6 @@ export function terrainHeight(x, z) {
   if (fx + fz <= 1) return h[i] + (right - h[i]) * fx + (below - h[i]) * fz;
   const far = h[i + n + 1];
   return far + (below - far) * (1 - fx) + (right - far) * (1 - fz);
-}
-
-/* The formula behind the hills: sampled once per grid point when the world is built. */
-function shapeHeight(x, z) {
-  const d = Math.hypot(x, z);
-  if (d <= MAP.townR) return 0;
-  let h = (fbm(x * 0.0032 + 11.2, z * 0.0032 + 4.7, 4) - 0.5) * 62;
-  h += (fbm(x * 0.0105 + 2.3, z * 0.0105 + 7.1, 3) - 0.5) * 14;
-  h += (fbm(x * 0.043, z * 0.043, 2) - 0.5) * 2.4;
-  const flat = smoothstep(MAP.townR, MAP.townR + 70, d);
-  let y = h * flat;
-  const rim = smoothstep(285, 425, d);
-  y += rim * (48 + 52 * fbm(x * 0.011 + 5, z * 0.011 + 9, 3));
-  return y;
 }
 
 export function groundNormalY(x, z) {
@@ -125,22 +112,35 @@ export class World {
     this.sunDir = new THREE.Vector3();
     this.places = {};
     this.workYaws = {};
-
     this.lights = new LightPool(scene, this.low ? 4 : 7);
+    this.ground = null;           // the shape of the land, when early.js has it ready
+  }
+
+  /** Build it all, stopping after each part so that the start screen can answer a tap. The game
+      has something to add at the parts with a name. */
+  *build() {
     this.buildSky();
     this.buildLights();
+    yield 'land';
     this.buildTerrain();
+    yield;
     this.buildTown();
+    yield 'shaders';
     this.buildTrees();
     this.buildWall();
+    yield;
     this.buildResources();
+    yield;
     this.buildField();
     this.buildBanditCamp();
     this.paths = new Paths(this.colliders, this.walls, {
       r: MAP.wallR, gateHalf: MAP.gateHalf, isGate: (a) => this.isGateAngle(a)
     });
-    bakeStatic(scene, this.still, { glow: this.glow });
+    yield;
+    bakeStatic(this.scene, this.still, { glow: this.glow });
+    yield 'textures';
     buildTextureArray();
+    yield;
   }
 
   /* A rough camp beyond the north-west wall. Defectors live here. */
@@ -299,52 +299,13 @@ export class World {
   /* ---------------------------------------------------------- ground */
   buildTerrain() {
     const size = GROUND.size;
-    const seg = GROUND.seg = this.low ? 168 : 240; // squares along each side
-    const n = GROUND.n = seg + 1;
+    const { seg, n, height, pos, nor, uv, colors } = this.ground || shapeGround(this.low);
     const step = size / seg;
-    const height = new Float32Array(n * n);
-    for (let iz = 0, i = 0; iz < n; iz++) {
-      for (let ix = 0; ix < n; ix++, i++) height[i] = shapeHeight(ix * step - size / 2, iz * step - size / 2);
-    }
+    this.ground = null;
+    GROUND.seg = seg;
+    GROUND.n = n;
     GROUND.h = height; // from here on terrainHeight reads this grid
 
-    const pos = new Float32Array(n * n * 3);
-    const nor = new Float32Array(n * n * 3);
-    const uv = new Float32Array(n * n * 2);
-    const colors = new Float32Array(n * n * 3);
-    const cGrassA = new THREE.Color('#7d9152');
-    const cGrassB = new THREE.Color('#9aa965');
-    const cDirt = new THREE.Color('#a08a6e');
-    const cRock = new THREE.Color('#9c988f');
-    const cDark = new THREE.Color('#63733f');
-    const cSnow = new THREE.Color('#d9e2e6');
-    const tmp = new THREE.Color();
-
-    for (let i = 0; i < n * n; i++) {
-      const ix = i % n, iz = (i / n) | 0;
-      const x = ix * step - size / 2, z = iz * step - size / 2;
-      const y = height[i];
-      const x0 = ix > 0 ? i - 1 : i, x1 = ix < seg ? i + 1 : i;
-      const z0 = iz > 0 ? i - n : i, z1 = iz < seg ? i + n : i;
-      const hx = (height[x1] - height[x0]) / ((x1 - x0) * step);
-      const hz = (height[z1] - height[z0]) / (((z1 - z0) / n) * step);
-      const slope = Math.hypot(hx, hz);
-      const len = Math.hypot(slope, 1);
-      const d = Math.hypot(x, z);
-      pos.set([x, y, z], i * 3);
-      nor.set([-hx / len, 1 / len, -hz / len], i * 3);
-      uv.set([ix / seg, 1 - iz / seg], i * 2);
-
-      tmp.copy(cGrassA).lerp(cGrassB, fbm(x * 0.05, z * 0.05, 3));
-      const dark = smoothstep(0.45, 0.85, fbm(x * 0.018 + 3, z * 0.018 + 8, 2));
-      tmp.lerp(cDark, dark * 0.55);
-      tmp.lerp(cDirt, smoothstep(150, 100, d) * 0.5);
-      tmp.lerp(cRock, smoothstep(0.45, 0.95, slope));
-      tmp.lerp(cSnow, smoothstep(102, 140, y));
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
-    }
     const shared = {
       position: new THREE.BufferAttribute(pos, 3),
       normal: new THREE.BufferAttribute(nor, 3),

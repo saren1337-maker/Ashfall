@@ -11,8 +11,8 @@ import { Chronicle } from './chronicle.js';
 import { Justice } from './justice.js';
 import { Economy } from './economy.js';
 import { Secrets } from './secrets.js';
-import { clamp, rand, randInt, pick, formatTime } from './lib.js';
-import { configure, shadowType, updateRigs, View, AdaptiveResolution, Sparks } from './gfx.js';
+import { clamp, rand, randInt, pick, formatTime, mat, fillTextures } from './lib.js';
+import { configure, shadowType, warmShaders, updateRigs, View, AdaptiveResolution, Sparks } from './gfx.js';
 import { saveGame as writeSave, readSave, applySave, saveMeta, latestSave, deleteSave, SLOT_NAMES } from './save.js';
 
 const MENU_SPOT = new THREE.Vector3(0, 0, 30);
@@ -25,26 +25,12 @@ class Game {
   constructor() {
     const canvas = document.getElementById('scene');
     this.canvas = canvas;
-    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    this.mobile = !!coarse || (('ontouchstart' in window) && window.innerWidth < 1024);
+    this.mobile = window.phone; // index.html decides, because it opens the canvas
 
     configure(this.mobile); // sets the quality level: it must come before anything is built
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.mobile, stencil: false, powerPreference: 'high-performance' });
-    if (!this.renderer.capabilities.isWebGL2) throw new Error('This browser is too old for the game: it needs WebGL 2 (OpenGL ES 3).');
-    const sharp = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.5 : 2);
-    this.resolution = new AdaptiveResolution(this.renderer, { min: this.mobile ? 0.7 : 0.8, max: sharp });
     this.width = window.innerWidth;
     this.height = window.innerHeight;
-    this.renderer.setPixelRatio(sharp);
-    this.renderer.setSize(this.width, this.height);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.autoUpdate = false; // SunShadow asks for one when it is worth it
-    this.renderer.shadowMap.type = shadowType();
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.38;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-
     this.scene = new THREE.Scene();
     // 3D: a perspective camera behind the player. Zoom changes the camera distance.
     this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 1600);
@@ -54,7 +40,7 @@ class Game {
     this.recipes = RECIPES;
     this.shopStock = SHOP_STOCK;
 
-    this.clock = new THREE.Clock();
+    this.lastTime = null; // when the last frame was shown, in milliseconds
     this.started = false;
     this.locked = false;
     this.shake = 0;
@@ -87,8 +73,46 @@ class Game {
 
     this.inv = { potion: 1, sword_wood: 1 };
     this.gold = 140;
+  }
 
+  openRenderer() {
+    const canvas = this.canvas;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.mobile, stencil: false, powerPreference: 'high-performance' });
+    if (!this.renderer.capabilities.isWebGL2) throw new Error('This browser is too old for the game: it needs WebGL 2 (OpenGL ES 3).');
+    const sharp = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.5 : 2);
+    this.resolution = new AdaptiveResolution(this.renderer, { min: this.mobile ? 0.7 : 0.8, max: sharp });
+    this.renderer.setPixelRatio(sharp);
+    this.renderer.setSize(this.width, this.height);
+    // Asking for the error logs makes the graphics driver stop and finish every shader on the spot.
+    this.renderer.debug.checkShaderErrors = false;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false; // SunShadow asks for one when it is worth it
+    this.renderer.shadowMap.type = shadowType();
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.38;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+  }
+
+  /** Build the town and everyone in it. It stops after each part, so that the start screen can answer a tap. */
+  *build() {
     this.world = new World(this.scene, { low: this.mobile });
+    let hurry = false;
+    for (const part of this.world.build()) {
+      if (part === 'land') {
+        yield window.helpers.land.then((land) => { this.world.ground = land; });
+      } else if (part === 'shaders') {
+        // Not before: the graphics chip takes a while to wake, and the houses can go up meanwhile.
+        yield;
+        this.openRenderer();
+        warmShaders(this.renderer, this.scene, this.camera, mat);
+        hurry = true; // a pause now would last until the chip has built them all
+      } else if (part === 'textures') {
+        hurry = false;
+        const { grass, paint } = window.helpers;
+        yield Promise.all([grass, paint]).then((sets) => fillTextures(Object.assign({}, ...sets)));
+      }
+      if (!hurry) yield;
+    }
     this.view = new View(this.world.shadow.range);
     this.ui = new UI(this);
 
@@ -97,10 +121,15 @@ class Game {
     this.player.pos.y = terrainHeight(0, 38);
     this.player.root.position.copy(this.player.pos);
     this.player.refreshStats();
+    yield;
 
     this.npcs = [];
     this.monsters = spawnMonsters(this.scene, (m) => this.onMonsterDeath(m), this.mobile);
-    for (const def of NPCS) this.npcs.push(new NPC(def, this.world, this, this.scene));
+    for (const def of NPCS) {
+      if (this.npcs.length % 6 === 0) yield;
+      this.npcs.push(new NPC(def, this.world, this, this.scene));
+    }
+    yield;
     this.social = new Social(this);
     this.chronicle = new Chronicle(this);
     this.politics = new Politics(this);
@@ -113,13 +142,26 @@ class Game {
     this.player.onAttackHook = () => this.politics.onPlayerAttack();
 
     this.bindEvents();
+    this.fit(); // the screen may have turned while the town was being built
     if (this.mobile) this.setupTouch();
     this.seedLog();
-    this.updateContinueButton();
     this.ui.setGold(this.gold);
     this.ui.drawHotbar();
-    this.loop = () => this.animate();
-    this.animate();
+    yield;
+
+    // Build every shader now, hidden things included, so that the first sword swing does not stutter.
+    // The graphics driver works on them by itself: behind the start screen nothing waits for it.
+    this.shadersReady = false;
+    this.renderer.compileAsync(this.scene, this.camera).then(() => {
+      // The first look at a shader is a question to the driver too. Ask before the shapes and
+      // textures are on their way, or it waits behind them.
+      for (const p of this.renderer.info.programs) p.getUniforms();
+      this.shadersReady = true;
+    });
+    yield;
+
+    this.loop = (now) => this.animate(now);
+    requestAnimationFrame(this.loop);
 
     // gently introduce the town after the first few seconds
     setTimeout(() => {
@@ -145,19 +187,18 @@ class Game {
   log(html) { this.ui.log(html); }
 
   /* ---------------------------------------------------------- events */
-  bindEvents() {
-    window.addEventListener('resize', () => {
-      this.width = window.innerWidth;
-      this.height = window.innerHeight;
-      this.renderer.setSize(this.width, this.height);
-      this.camera.aspect = this.width / this.height;
-      this.camera.updateProjectionMatrix();
-      this.resolution.reset();
-    });
+  fit() {
+    if (this.width === window.innerWidth && this.height === window.innerHeight) return;
+    this.width = window.innerWidth;
+    this.height = window.innerHeight;
+    this.renderer.setSize(this.width, this.height);
+    this.camera.aspect = this.width / this.height;
+    this.camera.updateProjectionMatrix();
+    this.resolution.reset();
+  }
 
-    document.getElementById('startBtn').addEventListener('click', () => this.startGame('player'));
-    document.getElementById('startObserver').addEventListener('click', () => this.startGame('observer'));
-    document.getElementById('continueBtn').addEventListener('click', () => this.loadFromStorage());
+  bindEvents() {
+    window.addEventListener('resize', () => this.fit());
 
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.canvas;
@@ -333,16 +374,7 @@ class Game {
   /* ---------------------------------------------------------- saves */
   hasSave() { return !!latestSave(); }
 
-  updateContinueButton() {
-    const btn = document.getElementById('continueBtn');
-    if (!btn) return;
-    const meta = saveMeta();
-    btn.classList.toggle('hidden', !meta);
-    if (meta) {
-      const slot = meta.slot && SLOT_NAMES[meta.slot] ? SLOT_NAMES[meta.slot] : 'save';
-      btn.textContent = `Continue — Day ${meta.day}, ${formatTime(meta.hour)} · ${slot}`;
-    }
-  }
+  updateContinueButton() { showContinue(); }
 
   saveSlot(slot = '1') {
     const res = writeSave(this, slot);
@@ -418,6 +450,12 @@ class Game {
   }
 
   /* ---------------------------------------------------------- start modes */
+  /** A button on the start screen: index.html listens to them, so that they work before this has loaded. */
+  choose(id) {
+    if (id === 'continueBtn') this.loadFromStorage();
+    else this.startGame(id === 'startObserver' ? 'observer' : 'player');
+  }
+
   startGame(mode = 'player') {
     document.getElementById('start').classList.add('hidden');
     this.started = true;
@@ -450,7 +488,7 @@ class Game {
       this.player.root.visible = true;
       this.camDist = this.mobile ? 8.4 : 7.6;
       this.ui.log('<b>You</b> step through the south gate of Ashfall.');
-      this.ui.toast(this.mobile ? 'Touch the stick to walk. Drag the right side to look.' : 'Welcome to Ashfall. Press H for the journal.');
+      this.ui.toast(this.mobile ? 'Drag on the left half to walk. Drag on the right half to look.' : 'Welcome to Ashfall. Press H for the journal.');
       if (this.mobile) document.getElementById('touch').classList.add('on');
       else this.canvas.requestPointerLock();
     }
@@ -517,35 +555,41 @@ class Game {
     const lookZone = document.getElementById('lookZone');
     const R = 52;
     let stickId = null;
+    let baseX = 0, baseY = 0;
     let lookId = null;
     let lastX = 0, lastY = 0;
 
-    const center = () => {
-      const r = base.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    };
-    const setStick = (dx, dy) => {
+    // The left half of the screen walks, the right half looks. The stick has no
+    // fixed place: its ring appears around the thumb, wherever it lands, and stays there until it lifts.
+    // Near an edge there is less room to push that way, so a shorter push counts as a full one.
+    const reach = (room) => clamp(room, 12, R);
+    const setStick = (x, y) => {
+      let dx = x - baseX, dy = y - baseY;
       const len = Math.hypot(dx, dy);
-      const k = len > R ? R / len : 1;
-      const kx = dx * k, ky = dy * k;
-      knob.style.transform = `translate(${kx}px, ${ky}px)`;
-      this.input.stick.x = kx / R;
-      this.input.stick.y = -ky / R;
+      if (len > R) { // past the ring the knob stops at its edge, still pointing at the thumb
+        dx *= R / len;
+        dy *= R / len;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.input.stick.x = dx / reach(dx < 0 ? baseX : R);
+      this.input.stick.y = -dy / reach(dy < 0 ? baseY : window.innerHeight - baseY);
     };
 
     stickZone.addEventListener('touchstart', (e) => {
       const t = e.changedTouches[0];
       if (stickId !== null) return;
       stickId = t.identifier;
-      const c = center();
-      setStick(t.clientX - c.x, t.clientY - c.y);
+      baseX = t.clientX;
+      baseY = t.clientY;
+      base.style.transform = `translate(${baseX}px, ${baseY}px)`;
+      setStick(baseX, baseY);
+      base.classList.add('on');
       e.preventDefault();
     }, { passive: false });
     stickZone.addEventListener('touchmove', (e) => {
       for (const t of e.changedTouches) {
         if (t.identifier !== stickId) continue;
-        const c = center();
-        setStick(t.clientX - c.x, t.clientY - c.y);
+        setStick(t.clientX, t.clientY);
         e.preventDefault();
       }
     }, { passive: false });
@@ -553,6 +597,7 @@ class Game {
       for (const t of e.changedTouches) {
         if (t.identifier !== stickId) continue;
         stickId = null;
+        base.classList.remove('on');
         knob.style.transform = 'translate(0,0)';
         this.input.stick.x = 0;
         this.input.stick.y = 0;
@@ -1336,11 +1381,19 @@ class Game {
   }
 
   /* ---------------------------------------------------------- loop */
-  animate() {
+  animate(now) {
     requestAnimationFrame(this.loop);
-    const real = this.clock.getDelta();
+    // Time steps follow the screen's own refresh, not the moment this code gets to run.
+    // A phone often runs it a few milliseconds late, and steps measured that way are
+    // too long and then too short: everything that moves would jerk.
+    const real = this.lastTime === null ? 0 : (now - this.lastTime) / 1000;
+    this.lastTime = now;
     const dt = Math.min(real, 0.05);
     this.sparks.update(dt);
+    // Nobody can plan a walk until the map of corners is linked. That takes a few milliseconds of each
+    // frame, mostly behind the start screen: whoever goes in at once finds the town still for a moment.
+    this.world.paths.prepare(7);
+    const awake = this.world.paths.ready;
 
     if (this.started) {
       if (this.lastDay === null) this.lastDay = this.world.day;
@@ -1358,7 +1411,7 @@ class Game {
         if (!this.playerJailed) this.player.update(dt, this.input, this.cameraYaw);
       }
       this.world.update(dt, this.observer ? this.camera.position : this.player.pos);
-      for (const npc of this.npcs) npc.update(dt);
+      if (awake) for (const npc of this.npcs) npc.update(dt);
       for (const m of this.monsters) {
         m.update(dt, this.player, this.world, this.camera, this.observer ? () => {} : (dmg, src) => this.player.takeDamage(dmg, src ? src.pos : null, src));
       }
@@ -1418,7 +1471,7 @@ class Game {
     } else {
       // menu: let the town breathe
       this.world.update(dt, MENU_SPOT);
-      for (const npc of this.npcs) npc.update(dt);
+      if (awake) for (const npc of this.npcs) npc.update(dt);
       for (const m of this.monsters) m.update(dt, this.player, this.world, this.camera, () => {});
     }
 
@@ -1426,11 +1479,25 @@ class Game {
     this.draw(dt, real);
   }
 
+  /** The first picture holds everything, in view or not. That sends every shape and texture to the
+      graphics chip at once, so that turning the camera never has to stop for one. */
+  drawAll() {
+    const before = [];
+    this.scene.traverse((o) => {
+      if (o.isLight) return; // the shaders are built for the number of lights
+      before.push([o, o.visible, o.frustumCulled]);
+      o.visible = true;
+      o.frustumCulled = false;
+    });
+    this.renderer.render(this.scene, this.camera);
+    for (const [o, visible, culled] of before) { o.visible = visible; o.frustumCulled = culled; }
+  }
+
   /** Draw the town, unless nobody could see it. */
   draw(dt, real) {
     this.frame++;
     // The start screen covers everything. Two frames behind it get the graphics chip ready.
-    const covered = !this.started && this.drawn >= 2;
+    const covered = !this.started && (this.drawn >= 2 || !this.shadersReady);
     // On a phone an open page leaves only a thin edge of the town in view.
     const paged = this.mobile && this.ui.open && this.frame % 4 !== 0;
     if (covered || paged) { this.resolution.reset(); return; }
@@ -1445,18 +1512,40 @@ class Game {
     updateRigs(view);
     world.prepare(dt, view);
     world.shadow.request(this.renderer, camera);
-    // Build every shader now, hidden things included, so that the first sword swing does not stutter.
-    if (this.drawn === 0) this.renderer.compile(this.scene, camera);
-    this.renderer.render(this.scene, camera);
+    if (this.drawn === 0) {
+      this.canvas.style.display = '';
+      this.drawAll();
+    }
+    else this.renderer.render(this.scene, camera);
     this.drawn++;
     if (this.started) this.resolution.tick(real);
   }
 }
 
-// keep a handle for debugging in the console
-function boot() {
+function showContinue() {
+  const btn = document.getElementById('continueBtn');
+  if (!btn) return;
+  const meta = saveMeta();
+  btn.classList.toggle('hidden', !meta);
+  if (meta) {
+    const slot = meta.slot && SLOT_NAMES[meta.slot] ? SLOT_NAMES[meta.slot] : 'save';
+    btn.textContent = `Continue — Day ${meta.day}, ${formatTime(meta.hour)} · ${slot}`;
+  }
+  try { // index.html shows this the next time, before there is a game to ask
+    if (meta) localStorage.setItem('ashfall.continue', btn.textContent);
+    else localStorage.removeItem('ashfall.continue');
+  } catch (e) { /* no storage, no saves */ }
+}
+
+async function boot() {
+  const pause = () => new Promise((done) => setTimeout(done));
   try {
-    window.game = new Game();
+    if (!window.early) showContinue();
+    await pause();
+    const game = new Game();
+    for (const part of game.build()) { await part; await pause(); }
+    window.game = game; // also a handle for debugging in the console
+    if (window.early) game.choose(window.early); // tapped while the town was still being built
   } catch (err) {
     console.error(err);
     const el = document.getElementById('start');

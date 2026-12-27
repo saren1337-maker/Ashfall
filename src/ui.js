@@ -43,24 +43,6 @@ class Tag {
   }
 }
 
-/* The paper grain is a noise filter. Run it once and keep the picture, so that it does not
-   run again for every button, chip and panel the browser paints. */
-function keepPaper() {
-  const root = document.documentElement;
-  const m = getComputedStyle(root).getPropertyValue('--paper-tex').match(/url\((["']?)(data:[\s\S]*)\1\)/);
-  if (!m) return;
-  const img = new Image();
-  img.onload = () => {
-    try {
-      const c = document.createElement('canvas');
-      c.width = c.height = 220;
-      c.getContext('2d').drawImage(img, 0, 0, 220, 220);
-      c.toBlob((b) => { if (b) root.style.setProperty('--paper-tex', `url("${URL.createObjectURL(b)}")`); });
-    } catch (e) { /* the filter stays: slower, same look */ }
-  };
-  img.src = m[2];
-}
-
 export class UI {
   constructor(game) {
     this.game = game;
@@ -87,7 +69,6 @@ export class UI {
     this.nameplateEls = new Map();
     this.bubbles = new Map();
     this.promptShown = null;
-    keepPaper();
 
     this.el.panelClose.addEventListener('click', () => this.close());
     this.el.panelBody.addEventListener('click', (e) => this.onPanelClick(e));
@@ -1022,8 +1003,8 @@ export class UI {
       Save gold for an empty plot inside the wall and build your own house or shop. Townsfolk compete for the same plots.</p>
       <div class="sect">Controls</div>
       ${g.mobile ? `
-      <div class="row"><div class="left"><div class="nm">Move</div></div><span class="val">Left thumb stick</span></div>
-      <div class="row"><div class="left"><div class="nm">Look around</div></div><span class="val">Drag the right side</span></div>
+      <div class="row"><div class="left"><div class="nm">Move</div></div><span class="val">Drag the left half</span></div>
+      <div class="row"><div class="left"><div class="nm">Look around</div></div><span class="val">Drag the right half</span></div>
       <div class="row"><div class="left"><div class="nm">Attack</div></div><span class="val">Red sword button</span></div>
       <div class="row"><div class="left"><div class="nm">Talk · gather · use</div></div><span class="val">USE button</span></div>
       <div class="row"><div class="left"><div class="nm">Jump · sprint</div></div><span class="val">↑ · » buttons</span></div>
