@@ -81,6 +81,8 @@ const VACANCY_RUMORS = [
 ];
 
 const BILL_OPEN_MS = 30000;
+/* The save file skips a property called "player", so the player's promise lives under this key. */
+const PLAYER_KEY = '@player';
 const MOTION_OPEN_MS = 28000;
 
 /* Crime, sentence in game hours, and the fine in gold. */
@@ -340,17 +342,17 @@ export class Politics {
 
   ensurePlayerPromise() {
     this.ensureState();
-    if (this.candidatePromises.player) return this.candidatePromises.player;
+    if (this.candidatePromises[PLAYER_KEY]) return this.candidatePromises[PLAYER_KEY];
     const opts = this.promiseOptionsFor(null);
     if (!opts.length) return null;
     const o = pick(opts);
-    this.candidatePromises.player = { kind: o.kind, lawId: o.lawId, rulingId: o.rulingId, label: o.label };
-    return this.candidatePromises.player;
+    this.candidatePromises[PLAYER_KEY] = { kind: o.kind, lawId: o.lawId, rulingId: o.rulingId, label: o.label };
+    return this.candidatePromises[PLAYER_KEY];
   }
 
   playerPromiseChoices() {
     this.ensureState();
-    const cur = this.candidatePromises ? this.candidatePromises.player : null;
+    const cur = this.candidatePromises ? this.candidatePromises[PLAYER_KEY] : null;
     return this.promiseOptionsFor(null).map((o) => ({
       kind: o.kind, lawId: o.lawId, rulingId: o.rulingId, label: o.label,
       chosen: !!cur && cur.kind === o.kind && cur.lawId === o.lawId && cur.rulingId === o.rulingId
@@ -362,8 +364,8 @@ export class Politics {
     const o = this.promiseOptionsFor(null).find((x) => x.kind === kind &&
       (kind === 'ruling' ? x.rulingId === id : x.lawId === id));
     if (!o) return null;
-    this.candidatePromises.player = { kind: o.kind, lawId: o.lawId, rulingId: o.rulingId, label: o.label };
-    return this.candidatePromises.player;
+    this.candidatePromises[PLAYER_KEY] = { kind: o.kind, lawId: o.lawId, rulingId: o.rulingId, label: o.label };
+    return this.candidatePromises[PLAYER_KEY];
   }
 
   completePromise(kind, id) {
@@ -806,10 +808,13 @@ export class Politics {
       .slice(0, 3)
       .map((c) => c.npc);
     if (this.playerRunning) this.candidates.push('player');
+    const mine = this.candidatePromises[PLAYER_KEY];
     this.candidatePromises = {};
     for (const c of this.candidates) {
       if (c === 'player') {
         g.log(`<b>You</b> declared yourself a candidate for mayor.`);
+        // keep the promise the player chose; only one that no longer makes sense is replaced
+        if (mine) this.setPlayerPromise(mine.kind, mine.kind === 'ruling' ? mine.rulingId : mine.lawId);
         this.ensurePlayerPromise();
       } else {
         const promise = this.makePromise(c);
@@ -870,7 +875,7 @@ export class Politics {
     this.termStartDay = g.world.day;
     this.term = (this.term || 0) + 1;
 
-    const chosen = winnerKey ? this.candidatePromises[winnerKey] : null;
+    const chosen = winnerKey ? this.candidatePromises[winner === 'player' ? PLAYER_KEY : winnerKey] : null;
     this.mayorPromise = chosen
       ? { ...chosen, byId: winnerKey, byName: winner === 'player' ? 'You' : winner.name,
         madeDay: g.world.day, deadline: g.world.day + PROMISE_DAYS, state: 'open', keptDay: 0, brokenDay: 0 }
@@ -2132,7 +2137,7 @@ export class Politics {
       } : null,
       mayorPromise: this.mayorPromise ? { ...this.mayorPromise, daysLeft: Math.max(0, this.mayorPromise.deadline - g.world.day) } : null,
       candidatePromises: this.candidates.map((c) => {
-        const key = c === 'player' ? 'player' : c.id;
+        const key = c === 'player' ? PLAYER_KEY : c.id;
         const pr = this.candidatePromises ? this.candidatePromises[key] : null;
         return { name: c === 'player' ? 'You' : c.name, id: c === 'player' ? 'player' : c.id, promise: pr ? pr.label : null };
       }),
