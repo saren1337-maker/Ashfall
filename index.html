@@ -64,6 +64,9 @@
     --muted:#5c4930;
     --hp:#9b2e22;
     --st:#8a6418;
+    --good:#2a6118;
+    --uneasy:#a84a00;
+    --bad:#a01212;
     --paper-tex: url("./src/paper.png");
   }
   *{box-sizing:border-box}
@@ -164,6 +167,7 @@
     border-bottom:1px dashed rgba(90,62,30,.35)}
   .row:last-child{border-bottom:0}
   .row .left{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 auto}
+  .row .fill{flex:1 1 auto;min-width:0} /* holds a bar: as wide as the row, not as its text */
   .row .glyph{font-size:18px;width:22px;text-align:center}
   .row .nm{font-size:13px;color:#2a1d10;font-weight:600}
   .row .sub{font-size:11px;color:var(--muted)}
@@ -192,6 +196,7 @@
   .goalbox .nm{font-weight:600}
   .prog{height:6px;border-radius:3px;background:rgba(60,40,18,.22);margin-top:6px;overflow:hidden;
     border:1px solid rgba(90,62,30,.35)}
+  .prog + .prog{margin-top:3px}
   .prog i{display:block;height:100%;background:linear-gradient(90deg,#8a5a1e,#c99a3e)}
   .quote{font-family:Georgia,serif;font-style:italic;color:#3a2814;font-size:13.5px;line-height:1.6;
     border-left:3px solid rgba(110,70,28,.6);padding-left:12px;margin:12px 0}
