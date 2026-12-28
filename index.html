@@ -38,6 +38,7 @@
 <link rel="modulepreload" href="./src/goals.js" />
 <link rel="modulepreload" href="./src/monster.js" />
 <link rel="modulepreload" href="./src/ui.js" />
+<link rel="modulepreload" href="./src/components.js" />
 <link rel="modulepreload" href="./src/politics.js" />
 <link rel="modulepreload" href="./src/save.js" />
 <link rel="modulepreload" href="./src/chronicle.js" />
@@ -72,6 +73,26 @@
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden;background:#120d08;color:var(--text);
     font-family:"Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Times New Roman",serif;-webkit-font-smoothing:antialiased}
+
+  /* The one scrollbar, for everything that scrolls: a slip of the same parchment in a slot of dark wood, sunk into the page.
+     The page shows all around the slot: --bar-gap is how much, and the slip lies 2px inside the wood.
+     Chrome and Edge ignore all of this where scrollbar-color or scrollbar-width is set, so only Firefox gets those. */
+  :root{--bar:18px;--bar-gap:3px}
+  @media (pointer:coarse){:root{--bar:12px;--bar-gap:1px}} /* fingers drag the page, not the bar */
+  ::-webkit-scrollbar{width:var(--bar);background:transparent}
+  ::-webkit-scrollbar-track{margin:10px 0;border:var(--bar-gap) solid transparent;border-radius:99px;background-clip:padding-box;
+    background-image:linear-gradient(90deg,#4a2b12,#633d1d 12%,#754b27 24%,#5b3818 38%,#6a4320 52%,#583515 64%,#704724 80%,#7d532d);
+    box-shadow:inset 0 0 0 1px rgba(60,32,10,.35),inset 1px 2px 4px rgba(25,11,2,.65)}
+  ::-webkit-scrollbar-thumb{--slip:linear-gradient(90deg,#f1e5c6,#dccaa0 60%,#cdb98c);
+    min-height:44px;border:calc(var(--bar-gap) + 2px) solid transparent;border-radius:99px;background-clip:padding-box;
+    background-image:linear-gradient(#6b4a22,#6b4a22),linear-gradient(#6b4a22,#6b4a22),linear-gradient(#6b4a22,#6b4a22),var(--paper-tex),var(--slip);
+    background-size:4px 1px,4px 1px,4px 1px,auto,auto;background-repeat:no-repeat,no-repeat,no-repeat,repeat,no-repeat;
+    background-position:center calc(50% - 3px),center,center calc(50% + 3px),0 0,0 0;
+    box-shadow:inset 0 0 0 1px rgba(138,106,62,.7),inset 0 2px 1px rgba(255,250,235,.5)}
+  ::-webkit-scrollbar-thumb:hover{--slip:linear-gradient(90deg,#fff6de,#efe0b9 60%,#dccaa0)}
+  ::-webkit-scrollbar-thumb:active{box-shadow:inset 0 0 0 1px var(--gold),inset 0 2px 4px rgba(60,30,6,.4)}
+  @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:#dccaa0 #633d1d}}
+
   canvas#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
   #hud{position:fixed;inset:0;pointer-events:none;user-select:none;font-size:13px;color:var(--ink)}
 
@@ -100,10 +121,14 @@
   .bar span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
     font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:#241708;opacity:.85;font-weight:700;
     text-shadow:0 1px 0 rgba(255,244,214,.55)}
+  .bar.hp span,.bar.st span{color:#fff3da;opacity:1;text-shadow:0 1px 2px rgba(50,8,4,.95)}
+  .bar.st span{text-shadow:0 1px 2px rgba(44,24,4,.95),0 0 3px rgba(44,24,4,.85)} /* gold is paler than red */
 
   #topRight{position:absolute;right:18px;top:16px;width:214px;display:flex;flex-direction:column;gap:10px}
   #minimapWrap{padding:8px;border-radius:10px}
   #minimap{display:block;width:198px;height:198px;border-radius:4px;background:#1c1610;border:1px solid var(--paper-edge)}
+  /* over the whole map: a tap makes it bigger or smaller */
+  #mapSize{display:none;position:absolute;inset:0;padding:0;background:none;border:0;cursor:pointer;pointer-events:auto}
   .mmLabel{font-size:9.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-faint);font-weight:700;
     text-align:center;padding-top:6px}
   #logWrap{padding:10px 12px;max-height:214px;overflow:hidden}
@@ -155,23 +180,26 @@
     letter-spacing:.06em;color:#3a2410;text-shadow:0 1px 0 rgba(255,247,228,.6)}
   #panelClose{background:none;border:0;color:var(--ink-faint);font-size:16px;cursor:pointer;padding:4px;font-weight:700}
   #panelClose:hover{color:#8a2f1a}
-  #panelBody{padding:14px 16px 18px;overflow-y:auto;font-size:13px;line-height:1.55;color:var(--ink);
-    scrollbar-width:thin;scrollbar-color:#8a6a3e transparent}
-  #panelBody::-webkit-scrollbar{width:8px}
-  #panelBody::-webkit-scrollbar-track{background:rgba(90,62,30,.12)}
-  #panelBody::-webkit-scrollbar-thumb{background:#9a7a4a;border-radius:4px}
-  #panelBody .chip{padding:3px 9px;font-size:10.5px;box-shadow:0 2px 6px rgba(8,5,2,.25);
+  #panelBody{padding:14px 16px 18px;overflow-y:auto;font-size:13px;line-height:1.55;color:var(--ink)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+  #panelBody .chip{padding:4px 10px;font-size:10.5px;box-shadow:0 2px 6px rgba(8,5,2,.25);
     background-image:var(--paper-tex),linear-gradient(180deg,#f2e7ca,#e0d0a8)}
 
   .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;
     border-bottom:1px dashed rgba(90,62,30,.35)}
   .row:last-child{border-bottom:0}
   .row .left{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 auto}
-  .row .fill{flex:1 1 auto;min-width:0} /* holds a bar: as wide as the row, not as its text */
+  .row .fill{flex:1 1 auto;min-width:0} /* as wide as the row, not as its text, so that bars line up */
+  .row .side{display:flex;align-items:center;gap:6px}
+  .row .btns{justify-content:flex-end}
   .row .glyph{font-size:18px;width:22px;text-align:center}
   .row .nm{font-size:13px;color:#2a1d10;font-weight:600}
   .row .sub{font-size:11px;color:var(--muted)}
-  .row .val{font-size:11px;color:#6b3a0c;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600}
+  .row .val{font-size:11px;color:#6b3a0c;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600;text-align:right}
+  .row .val.big{font-size:16px}
+  .faint{color:var(--muted)}
+  .faint.light{font-weight:400}
+  .faint.tiny{font-size:11px}
   .btn{background-color:#d9c79d;background-image:var(--paper-tex),linear-gradient(180deg,#e9d9b2,#cdb686);
     border:1.5px solid var(--paper-edge);
     color:#2f1e0d;border-radius:5px 7px 4px 8px / 7px 4px 8px 5px;padding:6px 12px;font-size:12px;cursor:pointer;
@@ -184,6 +212,8 @@
     box-shadow:0 2px 0 rgba(70,40,10,.55), inset 0 1px 0 rgba(255,240,200,.55)}
   .btn.gold:hover{background-image:var(--paper-tex),linear-gradient(180deg,#f0c571,#c48d38)}
   .btn.wide{width:100%;padding:10px;font-size:13.5px;letter-spacing:.06em}
+  .btn.inline{padding:2px 8px}
+  .btns{display:flex;gap:6px;flex-wrap:wrap}
   .sect{margin:16px 0 6px;font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:#6b3a0c;
     border-bottom:2px double rgba(110,76,36,.55);padding-bottom:5px;font-weight:700}
   .sect:first-child{margin-top:0}
@@ -194,9 +224,11 @@
     padding:10px 12px;margin:10px 0;box-shadow:inset 0 0 12px rgba(120,84,40,.12)}
   .goalbox .gl{font-size:9.5px;letter-spacing:.16em;text-transform:uppercase;color:#6b3a0c;margin-bottom:3px;font-weight:700}
   .goalbox .nm{font-weight:600}
+  .goalbox .sub, .prog ~ .sub{margin-top:4px}
   .prog{height:6px;border-radius:3px;background:rgba(60,40,18,.22);margin-top:6px;overflow:hidden;
     border:1px solid rgba(90,62,30,.35)}
   .prog + .prog{margin-top:3px}
+  .prog ~ .nm{margin-top:6px}
   .prog i{display:block;height:100%;background:linear-gradient(90deg,#8a5a1e,#c99a3e)}
   .quote{font-family:Georgia,serif;font-style:italic;color:#3a2814;font-size:13.5px;line-height:1.6;
     border-left:3px solid rgba(110,70,28,.6);padding-left:12px;margin:12px 0}
@@ -246,7 +278,7 @@
   .crest{font-size:26px;color:#6b3a0c;letter-spacing:.4em;margin-bottom:4px;opacity:.85}
   #start h1{font-family:Georgia,"Times New Roman",serif;font-weight:700;font-size:clamp(52px,9vw,84px);letter-spacing:.2em;
     margin:0 0 6px;color:#33200e;text-shadow:0 2px 0 rgba(255,246,224,.6), 0 8px 24px rgba(70,42,14,.35)}
-  .tag{font-family:Georgia,serif;font-style:italic;color:var(--ink-soft);margin:0 0 22px;font-size:15px}
+  .tag{font-family:Georgia,serif;font-style:italic;color:var(--ink-soft);margin:0 0 22px;font-size:15px;text-wrap:balance}
   .controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 26px;text-align:left;
     margin:0 auto 26px;max-width:520px;font-size:12.5px;color:var(--ink-soft)}
   .controls div{display:flex;gap:9px;align-items:baseline}
@@ -316,29 +348,57 @@
   #observer.hidden{display:none}
   #observer.paused{opacity:0;pointer-events:none}
   #obsTop{display:flex;align-items:center;justify-content:flex-start;gap:10px;pointer-events:auto}
-  #obsHead .btn{font-size:11px;padding:6px 10px;margin-left:4px}
-  #obsHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  #obsHead .btn{font-size:11px;padding:6px 10px;margin:4px 0;flex:none}
+  #obsHead{--gap:10px;display:flex;align-items:center;max-width:calc(100vw - 256px); /* the map is on the right */
     background-color:var(--paper);background-image:var(--paper-tex),linear-gradient(180deg,#efe3c4,#d9c79d);
     border:1.5px solid var(--paper-edge);border-radius:6px 8px 5px 9px / 8px 5px 9px 6px;padding:8px 12px;font-size:13px;color:var(--ink)}
+  /* the text with the arrow slides the buttons out to the right and back in; on a narrow screen they come down under it */
+  #obsMenu{display:flex;align-items:center;gap:var(--gap);flex:none;min-height:30px;padding:0 2px 0 0;background:none;border:0;cursor:pointer;font:inherit;color:inherit;white-space:nowrap}
+  #obsMenu[aria-expanded="true"] .arrow{transform:rotate(180deg)}
+  #obsButtons{display:grid;grid-template-columns:1fr;min-width:0;margin:-4px 0;transition:grid-template-columns .25s ease,grid-template-rows .25s ease}
+  #obsButtons > div{display:flex;gap:0 var(--gap);min-width:0;min-height:0;overflow:hidden;transition:visibility .25s}
+  #obsPeople{margin-left:var(--gap)!important}
+  .closed #obsButtons{grid-template-columns:0fr}
+  .closed #obsButtons > div{visibility:hidden}
+  .still *{transition:none!important} /* while ui.js measures it */
+  @media (max-width: 784px) and (min-height: 521px), (max-width: 784px) and (pointer: fine), (max-width: 559px){
+    #obsHead{flex-wrap:wrap}
+    #obsMenu[aria-expanded="true"] .arrow{transform:rotate(90deg)}
+    #obsButtons{flex:1 0 100%;margin:0;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr}
+    .closed #obsButtons{grid-template-columns:minmax(0,1fr);grid-template-rows:0fr}
+    #obsButtons > div{flex-wrap:wrap}
+    #obsPeople{margin-left:0!important}
+  }
   #obsHead b{letter-spacing:.14em;font-weight:700;font-size:12px;color:#33200e}
   #obsClock{color:var(--ink-soft);font-size:12px}
   #obsCount{color:#6b3a0c;font-size:12px;font-weight:700}
-  #obsFollow{display:flex;align-items:center;gap:8px;pointer-events:auto;align-self:flex-start;
-    background-color:var(--paper);background-image:var(--paper-tex),linear-gradient(180deg,#efe3c4,#d9c79d);
-    border:1.5px solid var(--paper-edge);border-radius:6px 8px 5px 9px / 8px 5px 9px 6px;padding:6px 8px}
+  #obsFollow{margin:0 4px 4px 0}
   #obsFollow.hidden{display:none}
-  #obsName{background:none;border:none;color:#33200e;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;padding:2px 4px}
+  #obsName{background:none;border:none;color:#33200e;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;text-align:left;text-decoration:underline dotted;text-underline-offset:3px;padding:0}
   #obsName:after{content:' ▸';color:#6b3a0c}
   #obsZoom{position:absolute;right:14px;bottom:16px;display:flex;flex-direction:column;gap:6px;pointer-events:auto}
   #obsZoom .btn{width:40px;height:40px;padding:0;font-size:20px;line-height:1;display:flex;align-items:center;justify-content:center;font-family:inherit}
   #obsHint{position:absolute;left:14px;bottom:18px;font-size:11px;color:rgba(255,248,230,.82);text-shadow:0 1px 2px rgba(0,0,0,.8);letter-spacing:.02em;pointer-events:none}
   #observer.paused *{pointer-events:none!important}
-  #obsList{pointer-events:auto;align-self:flex-start;width:300px;max-height:52vh;overflow-y:auto;
+  #obsList{pointer-events:auto;align-self:flex-start;width:300px;max-height:52vh;overflow:hidden;
     background-color:var(--paper);background-image:var(--paper-tex),linear-gradient(180deg,#efe3c4,#d9c79d);
-    border:1.5px solid var(--paper-edge);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:4px}
+    border:1.5px solid var(--paper-edge);border-radius:8px;padding:4px 4px 4px 8px;
+    display:grid;grid-template-rows:auto auto 1fr;transition:grid-template-rows .2s ease}
   #obsList.hidden{display:none}
-  #obsList .oh{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-faint);padding:2px 6px 6px;font-weight:700}
+  #obsList.folded{grid-template-rows:auto auto 0fr}
+  #obsList .oh{display:flex;align-items:center;font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-faint);font-weight:700}
+  /* only the arrow and the word fold the list: the rest of the line does nothing, so a tap meant for Follow or Stop cannot close it */
+  #obsFold{display:flex;align-items:center;gap:8px;padding:7px 6px;background:none;border:0;cursor:pointer;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit}
+  #obsFold:hover{color:#6b3a0c}
+  .arrow{border:5px solid transparent;border-left:7px solid #6b3a0c;border-right:0;transition:transform .2s ease} /* points right */
+  #obsFold[aria-expanded="true"] .arrow{transform:rotate(90deg)}
+  #obsList .oh span:before{content:'— '}
+  #obsList.folded .oh span{display:none}
+  #obsRows{grid-row:3;overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:4px;transition:visibility .2s}
+  .folded #obsRows{visibility:hidden}
   .obsRow{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;border:1px solid transparent}
+  #obsRows .obsRow{border:0;border-radius:0}
+  #obsRows .obsRow:not(:last-child){border-bottom:1px dashed rgba(90,62,30,.35)}
   .obsRow.on{background:rgba(138,79,20,.14);border-color:rgba(138,79,20,.5)}
   .obsRow .oName{flex:1;font-size:13px;color:#2a1d10;line-height:1.25;font-weight:600}
   .obsRow .oName small{display:block;color:var(--ink-faint);font-size:11px;margin-top:2px;font-weight:400}
@@ -354,10 +414,9 @@
   #touchNote b{color:#6b3a0c}
 
   @media (max-width: 860px), (pointer: coarse){
-    #topLeft{left:10px;top:10px;width:186px;gap:6px}
+    #topLeft{left:10px;top:10px;width:min(186px,calc(100vw - 162px));gap:6px}
     .chip{font-size:9.5px;padding:5px 9px;letter-spacing:.04em}
-    .bar{height:12px}
-    .bar span{font-size:7.5px;letter-spacing:.1em}
+    .bar span{font-size:10px;letter-spacing:.08em;opacity:1}
     #topRight{right:10px;top:10px;width:132px;gap:6px}
     #touchTop{right:14px}
     #touchButtons{right:14px}
@@ -382,27 +441,45 @@
     #touchNote{display:block}
     #start .small{display:none}
     #observer{padding:8px;justify-content:flex-start}
-    #obsHead{font-size:11px;padding:6px 9px;gap:7px;max-width:calc(100vw - 166px)}
-    #obsHead .btn{font-size:11px;padding:6px 9px;margin-left:2px}
-    #obsFollow{align-self:stretch;justify-content:space-between;margin-top:auto;margin-bottom:6px;padding:8px 10px}
-    #obsName{font-size:14px;flex:1;text-align:left}
-    #obsList{width:auto;align-self:stretch;max-height:34vh;margin-top:0}
-    #obsStop{font-size:11px;padding:6px 9px}
-    #obsZoom{right:10px;bottom:66px}
+    #obsHead{--gap:7px;font-size:11px;padding:6px 9px;max-width:calc(100vw - 166px)}
+    #obsHead .btn{padding:6px 9px}
+    #obsZoom{right:8px;bottom:8px}
+    #obsFold{padding:11px 6px}
+    #obsStop{padding:8px 12px}
     #obsZoom .btn{width:38px;height:38px;font-size:18px}
     #obsHint{display:none}
+  }
+  @media (max-width: 600px) and (min-height: 521px){
+    /* at the bottom, beside + and -. The title stays down there and the names open above it, so the arrow turns up. */
+    #obsTop{align-self:stretch}
+    #obsHead{width:100%}
+    #obsList{width:auto;align-self:stretch;max-height:34vh;margin:auto 48px 0 0;padding:8px 4px 4px 8px;grid-template-rows:1fr auto auto}
+    #obsList.folded{grid-template-rows:0fr auto auto}
+    #obsRows{grid-row:1}
+    #obsFollow{grid-row:2;margin:4px 4px 0 0}
+    #obsList .oh{grid-row:3}
+    #obsFold[aria-expanded="true"] .arrow{transform:rotate(-90deg)}
+    #obsList:not(.folded) .oh{box-shadow:0 -1px 0 rgba(90,62,30,.35)}
+    #obsList .oh span{font-size:9px;letter-spacing:.08em;white-space:nowrap}
   }
   @media (max-height: 520px){
     #panel{top:54px;max-height:calc(100% - 128px)}
     #prompt{bottom:auto;top:58px;font-size:12px;padding:6px 12px}
     #minimap{width:92px;height:92px}
+    #minimapWrap{align-self:flex-end} /* as wide as the map, no empty paper beside it */
     #touchTop{top:100px}
-    #observer{padding:8px;justify-content:space-between}
-    #obsHead{font-size:11px;padding:6px 9px;gap:7px}
-    #obsHead .btn{font-size:11px;padding:6px 9px}
-    #obsList{width:auto;align-self:stretch;max-height:34vh;margin-top:auto}
-    #obsName{font-size:14px}
-    #obsZoom{bottom:62px}
+    #observer{padding:8px}
+    #obsHead{--gap:7px;font-size:11px;padding:6px 9px}
+    #obsHead .btn{padding:6px 9px}
+    #obsZoom{right:8px;bottom:8px}
+    /* the list is a narrow page down the left side */
+    #obsList{width:min(264px,42vw);align-self:flex-start;max-height:none}
+    #obsFold{padding:8px 6px}
+    #obsList .oh span{font-size:9px;letter-spacing:.08em;white-space:nowrap}
+    #obsFollow{gap:5px;padding:7px 6px 7px 8px}
+    #obsStop{padding:8px 9px}
+    #obsRows .obsRow{padding:7px 4px 7px 8px}
+    body.observing:not(.panelOpen) #toasts{bottom:auto;left:calc(50% + 136px);width:calc(100% - 290px)}
     .startInner{padding:20px}
     #death h2{font-size:32px}
     #pauseHint{display:none!important}
@@ -419,10 +496,76 @@
   body.panelOpen #touch{display:none!important}
   body.panelOpen #toasts{top:auto;bottom:16px;z-index:60}
 
-  /* On a narrow upright phone the map would sit under the observer bar: hide it while watching. */
+  /* Beside the map the open bar stays on one row: with less room it lets go of the count first, then the title, then the clock. Closed, it shows them all. */
+  @media (min-width: 560px) and (max-width: 884px) and (max-height: 520px) and (pointer: coarse), (min-width: 785px) and (max-width: 922px) and (min-height: 521px) and (pointer: coarse), (min-width: 785px) and (max-width: 1097px) and (pointer: fine){
+    #obsHead:not(.closed) #obsCount{display:none}
+  }
+  @media (min-width: 560px) and (max-width: 828px) and (max-height: 520px) and (pointer: coarse), (min-width: 785px) and (max-width: 866px) and (min-height: 521px) and (pointer: coarse), (min-width: 785px) and (max-width: 1037px) and (pointer: fine){
+    #obsHead:not(.closed) b{display:none}
+  }
+  @media (min-width: 560px) and (max-width: 734px) and (max-height: 520px) and (pointer: coarse), (min-width: 785px) and (max-width: 900px) and (pointer: fine){
+    #obsHead:not(.closed) #obsClock{display:none}
+  }
+  @media (max-width: 355px){
+    #obsCount{display:none}
+  }
+  @media (max-height: 520px) and (pointer: coarse){
+    #obsHead{max-width:calc(100vw - 130px)} /* the map is smaller on a low phone screen */
+  }
+  @media (min-width: 560px) and (max-width: 990px){
+    #obsHead{--gap:6px;padding:6px 9px;font-size:11px}
+    #obsHead .btn{padding:6px 8px}
+  }
+
   @media (max-width: 600px){
-    body.observing #topRight{display:none}
+    body.observing #obsHead{--gap:4px}
+    #obsMenu{gap:7px}
+    body.observing #obsHead .btn{padding:6px 5px;flex:1 0 auto}
+  }
+  /* While watching on a touch screen, a tap on the map makes it bigger and another makes it small again. Beside the
+     observer bar it grows up to where the open bar ends, at most to twice its size. --obs-end is where that is and
+     --obs-bar how high the bar is, both kept by ui.js; --map is how big the map is with its frame. */
+  @media (max-width: 860px), (pointer: coarse){
+    body.observing{--map:132px}
+    body.observing.bigMap{--map:clamp(132px, calc(100vw - 18px - var(--obs-end, 0px)), 264px)}
+    body.observing #topRight{width:auto}
+    body.observing #minimapWrap{position:relative;width:var(--map);height:var(--map);transition:width .2s ease,height .2s ease}
+    body.observing #minimap{width:100%;height:100%}
+    body.observing #mapSize{display:block}
+    body.observing:not(.panelOpen) #toasts{top:max(150px, calc(var(--map) + 18px))}
+  }
+  @media (max-height: 520px) and (max-width: 860px), (max-height: 520px) and (pointer: coarse){
+    body.observing{--map:104px}
+    body.observing.bigMap{--map:clamp(104px, calc(100vw - 18px - var(--obs-end, 0px)), min(208px, calc(100vh - 176px)))}
+  }
+  /* the open bar makes a little more room for the big map */
+  @media (min-width: 560px) and (max-width: 900px) and (max-height: 520px) and (pointer: coarse), (min-width: 785px) and (max-width: 980px) and (min-height: 521px) and (pointer: coarse){
+    .bigMap #obsHead:not(.closed) #obsCount{display:none}
+  }
+  @media (min-width: 560px) and (max-width: 860px) and (max-height: 520px) and (pointer: coarse), (min-width: 785px) and (max-width: 920px) and (min-height: 521px) and (pointer: coarse){
+    .bigMap #obsHead:not(.closed) b{display:none}
+  }
+  @media (min-width: 560px) and (max-width: 764px) and (max-height: 520px) and (pointer: coarse){
+    .bigMap #obsHead:not(.closed) #obsClock{display:none}
+  }
+  /* on an upright tablet the messages keep to the right of the list */
+  @media (min-width: 601px) and (max-width: 880px) and (min-height: 521px){
+    body.observing:not(.panelOpen) #toasts{left:calc(50% + 157px);width:calc(100% - 330px)}
+  }
+  /* On a screen too narrow for that the big map hangs under the bar. */
+  @media (min-width: 601px) and (max-width: 784px) and (min-height: 521px){
+    body.observing.bigMap{--map:264px}
+    body.observing.bigMap #topRight{top:calc(var(--obs-bar, 81px) + 22px)}
+    body.observing.bigMap:not(.panelOpen) #toasts{top:calc(var(--obs-bar, 81px) + var(--map) + 30px)}
+  }
+  /* On a narrow upright phone the bar takes the whole width. The map hangs under it, half as big as sideways, and grows as big as there. */
+  @media (max-width: 600px) and (min-height: 521px){
+    body.observing{--map:52px}
+    body.observing.bigMap{--map:104px}
     body.observing #obsHead{max-width:calc(100vw - 16px)}
+    body.observing #topRight{top:calc(var(--obs-bar, 81px) + 16px);right:8px}
+    body.observing #minimapWrap{padding:3px}
+    body.observing:not(.panelOpen) #toasts{top:calc(var(--obs-bar, 81px) + var(--map) + 24px)}
   }
 
   @media (max-width: 860px), (pointer: coarse){
@@ -430,9 +573,37 @@
     #panel{left:6px;right:6px;top:6px;bottom:6px;max-height:none;z-index:40}
     /* the small menu buttons sit in one row across the top, clear of the map and the action buttons */
     #touchTop{left:50%;right:auto;top:6px;transform:translateX(-50%);flex-direction:row;gap:6px}
-    #touchTop .tbtn{width:40px;height:40px;font-size:15px}
+    #touchTop .tbtn{width:46px;height:46px;font-size:17px}
     #touchButtons{right:8px;bottom:8px}
     #prompt{left:50%;bottom:16px;top:auto;max-width:42vw;font-size:11.5px;padding:6px 12px}
+  }
+  /* on a narrow screen there is no room between the clock and the map: the menu buttons go under the map, or upright down the left edge */
+  @media (max-width: 620px){
+    #touchTop{left:auto;right:10px;top:150px;transform:none;gap:4px}
+    #toasts{top:200px}
+  }
+  @media (max-width: 620px) and (max-height: 520px){#touchTop{top:116px}}
+  @media (max-width: 660px) and (max-height: 520px){#touchTop .tbtn{width:40px;height:40px;font-size:15px}} /* no room for bigger ones */
+  @media (max-width: 620px) and (min-height: 521px){
+    #prompt{bottom:176px;max-width:88vw} /* above the action buttons */
+    #touchTop{left:10px;right:auto;top:176px;flex-direction:column;gap:8px}
+    body:not(.observing):not(.panelOpen) #toasts{top:152px;left:calc(50% + 28px);width:calc(100% - 72px)} /* beside them */
+    /* one line more under the clock while the watch is after you */
+    #hud:has(#wantedChip.on) ~ #touch #touchTop{top:212px}
+    body:not(.observing):not(.panelOpen) #hud:has(#wantedChip.on) #toasts{top:196px}
+  }
+  /* On a low screen the start page lies open like a book, so its buttons are in sight at once. */
+  @media (max-height: 520px) and (min-width: 560px){
+    .startInner{max-width:860px;padding:14px 20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-rows:auto auto auto 1fr auto;column-gap:26px}
+    .crest,#start h1,.tag,.startButtons{grid-column:1}
+    #start h1{font-size:clamp(32px,5.2vw,48px)}
+    .tag{margin-bottom:14px}
+    .startButtons{grid-row:4;width:100%;margin:0 auto;align-self:start}
+    .startNote,.controls,#touchNote{grid-column:2;max-width:none;text-align:left;margin:0 0 12px}
+    .startNote{grid-row:1 / 4;align-self:center}
+    .controls,#touchNote{grid-row:4;align-self:start}
+    #touchNote{font-size:12px;line-height:1.55}
+    #start .small{grid-column:1 / 3;margin:6px 0 0}
   }
 </style>
 </head>
@@ -446,8 +617,8 @@
   <div id="topLeft">
     <div id="clock" class="chip">Day 1 · 09:00</div>
     <div class="bars">
-      <div class="bar hp"><i id="hpFill"></i><span id="hpLabel">Health</span></div>
-      <div class="bar st"><i id="stFill"></i><span id="stLabel">Stamina</span></div>
+      <div class="bar hp"><i id="hpFill"></i><span id="hpLabel"></span></div>
+      <div class="bar st"><i id="stFill"></i><span id="stLabel"></span></div>
     </div>
     <div id="goldChip" class="chip">◇ <span id="goldVal">0</span> gold</div>
     <div id="alignChip" class="chip">⚖ <span id="alignVal">Neutral 0</span></div>
@@ -457,6 +628,7 @@
   <div id="topRight">
     <div id="minimapWrap" class="panel-bg">
       <canvas id="minimap" width="396" height="396"></canvas>
+      <button id="mapSize" aria-label="Bigger map" aria-expanded="false"></button>
       <div class="mmLabel">Ashfall &amp; the outskirts</div>
     </div>
     <div id="logWrap" class="panel-bg">
@@ -500,19 +672,25 @@
 
 <div id="observer" class="hidden">
   <div id="obsTop">
-    <div id="obsHead">✦ <b>OBSERVING ASHFALL</b> <span id="obsClock"></span> <span id="obsCount"></span>
-      <button id="obsPeople" class="btn">People</button>
-      <button id="obsChronicle" class="btn">Chronicle</button>
-      <button id="obsTown" class="btn">Town hall</button>
-      <button id="obsSave" class="btn">Save &amp; load</button>
-      <button id="obsPlay" class="btn gold">Play yourself</button>
+    <div id="obsHead">
+      <button id="obsMenu" aria-expanded="true">✦ <b>OBSERVING</b><span id="obsClock"></span><span id="obsCount"></span><i class="arrow"></i></button>
+      <div id="obsButtons"><div>
+        <button id="obsPeople" class="btn">Hide list</button>
+        <button id="obsChronicle" class="btn">Chronicle</button>
+        <button id="obsTown" class="btn">Town hall</button>
+        <button id="obsSave" class="btn">Save &amp; load</button>
+        <button id="obsPlay" class="btn gold">Play yourself</button>
+      </div></div>
     </div>
   </div>
-  <div id="obsFollow" class="hidden">
-    <button id="obsName">Name</button>
-    <button id="obsStop" class="btn">Stop following</button>
+  <div id="obsList">
+    <div class="oh"><button id="obsFold"><i class="arrow"></i>Townsfolk</button><span>tap to follow</span></div>
+    <div id="obsFollow" class="obsRow on hidden">
+      <div class="oName"><button id="obsName">Name</button><small id="obsDoing"></small></div>
+      <button id="obsStop" class="oFollow" aria-label="Stop following">Stop</button>
+    </div>
+    <div id="obsRows"></div>
   </div>
-  <div id="obsList"></div>
   <div id="obsZoom">
     <button id="obsZoomIn" class="btn" aria-label="Zoom in">+</button>
     <button id="obsZoomOut" class="btn" aria-label="Zoom out">−</button>
@@ -551,7 +729,7 @@
     </div>
     <p id="touchNote">
       <b>Touch controls:</b> drag anywhere on the left half of the screen to walk. Drag anywhere on the right half to look around.
-      The big red seal button swings your sword. <b>E</b> talks, gathers and uses. The arrow jumps, <b>»</b> sprints.
+      The big red seal button swings your sword. <b>USE</b> talks, gathers and uses. The arrow jumps, <b>»</b> sprints.
       The bag button opens your pack. Turn the phone sideways for the best view.
     </p>
     <div class="startButtons">

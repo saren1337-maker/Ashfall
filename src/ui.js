@@ -4,6 +4,10 @@ import { listSaves, SLOT_NAMES } from './save.js';
 import { CATEGORIES } from './chronicle.js';
 import { alignmentLabel } from './justice.js';
 import { formatTime, timeName, clamp } from './lib.js';
+import {
+  GOOD, BAD, GOLD, section, note, sub, tint, faint, quote, chips, value, button, buttons,
+  progressBar, name, row, box, entry
+} from './components.js';
 import { Vector3 } from '../vendor/three.module.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,20 +15,54 @@ const _v = new Vector3();
 
 /* Writing to the page makes the browser lay it out again, even when nothing changed.
    Everything that runs many times a second goes through here and writes only what is new. */
-/** The one progress bar. `pct` runs from 0 to 100; without a color it is gold. */
-function progressBar(pct, color = '') {
-  return `<div class="prog"><i style="width:${clamp(pct, 0, 100)}%${color ? `;background:${color}` : ''}"></i></div>`;
-}
-
-/** A row with a bar in it: the bar is as wide as the row, whatever the text says. `side` goes on the right. */
-function barRow(content, side = '') {
-  return `<div class="row"><div class="left"><div class="fill">${content}</div></div>${side}</div>`;
-}
-
 function setText(el, text) {
   text = String(text);
   if (el.shownText !== text) { el.shownText = text; el.textContent = text; }
 }
+
+/* ------------------------------------------------------------- parts that more than one page shows */
+const good = (ok) => (ok ? GOOD : BAD);
+const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
+
+function alignmentPart(js) {
+  return section('Alignment') + row(`${js.label} ${faint(js.score, 'light')}`, [
+    progressBar((js.score + 100) / 2, good(js.score >= 0)),
+    js.case && sub(js.case.state === 'open' ? 'The watch is asking about their death' : `Case ${js.case.state}`),
+    js.accusedIn && sub(`Awaiting trial for ${js.accusedIn.crime}`)
+  ]);
+}
+
+function familyPart({ spouse, parents, children }) {
+  let html = '';
+  if (spouse) html += row('Spouse', '', value(spouse));
+  if (parents && parents.length) html += row('Parents', '', value(parents.join(', ')));
+  if (children && children.length) html += row('Children', '', value(children.join(', ')));
+  return html;
+}
+
+function forcePart(npc) {
+  if (npc.dead || npc.jailed) return '';
+  return section('Force') + buttons([
+    button('Draw steel', 'attack', { id: npc.id }),
+    button('Rob · takes gold', 'mug', { id: npc.id, off: !(npc.money > 10) })
+  ]) + note('Violence is a crime. Someone may see, and the watch will come.');
+}
+
+function trialsPart(title, trials, watching = false) {
+  if (!trials.length) return '';
+  return section(title) + trials.map((t) => row(t.accused, sub(`${t.crime} · ${t.state}`),
+    !watching && button('Attend', 'openTrial', { gold: true, id: t.id }))).join('');
+}
+
+/** A bill at the town hall: what it is called, and why it was proposed. */
+function billTitle(b) {
+  const law = LAWS.find((l) => l.id === b.lawId);
+  return b.kind === 'repeal' ? `Repeal the ${law.name}` : law.name;
+}
+const billReason = ({ proposalSnapshot: snap }) =>
+  sub(`Proposed while pursuing: ${snap ? snap.goal.label : 'unknown'} — ${snap ? snap.reason : 'no snapshot'}`);
+
+const personLink = (id, text) => button(text, 'viewNpc', { inline: true, id });
 
 /* A label over the world: a name, a landmark, a speech bubble. */
 class Tag {
@@ -63,10 +101,10 @@ export class UI {
       hpFill: $('hpFill'), stFill: $('stFill'), hpLabel: $('hpLabel'), stLabel: $('stLabel'),
       gold: $('goldVal'), clock: $('clock'), prompt: $('prompt'), toasts: $('toasts'),
       log: $('log'), panel: $('panel'), panelTitle: $('panelTitle'), panelBody: $('panelBody'),
-      panelClose: $('panelClose'), minimap: $('minimap'), nameplates: $('nameplates'),
+      panelClose: $('panelClose'), minimap: $('minimap'), mapSize: $('mapSize'), nameplates: $('nameplates'),
       hotbar: $('hotbar'), damageFlash: $('damageFlash'), death: $('death'), pauseHint: $('pauseHint'),
-      observer: $('observer'), obsList: $('obsList'), obsName: $('obsName'), obsFollow: $('obsFollow'),
-      obsCount: $('obsCount'), obsClock: $('obsClock'), obsStop: $('obsStop'), obsPlay: $('obsPlay'),
+      observer: $('observer'), obsList: $('obsList'), obsRows: $('obsRows'), obsDoing: $('obsDoing'), obsName: $('obsName'), obsFollow: $('obsFollow'),
+      obsHead: $('obsHead'), obsMenu: $('obsMenu'), obsCount: $('obsCount'), obsClock: $('obsClock'), obsStop: $('obsStop'), obsPlay: $('obsPlay'),
       obsPeople: $('obsPeople'), obsChronicle: $('obsChronicle'), obsTown: $('obsTown'), obsSave: $('obsSave'),
       obsZoomIn: $('obsZoomIn'), obsZoomOut: $('obsZoomOut'),
       wantedChip: $('wantedChip'), wantedDays: $('wantedDays'), alignVal: $('alignVal')
@@ -88,8 +126,43 @@ export class UI {
       this.game.respawnPlayer();
     });
 
-    this.observerListOpen = true;
-    if (this.el.obsPeople) this.el.obsPeople.addEventListener('click', () => this.setObserverListOpen(!this.observerListOpen));
+    this.observerList = 'open';
+    if (this.el.obsMenu) this.el.obsMenu.addEventListener('click', () => {
+      const closed = this.el.obsHead.classList.toggle('closed');
+      this.el.obsMenu.setAttribute('aria-expanded', String(!closed));
+    });
+    // The map stands beside or under the observer bar. The big map takes the room the open bar leaves and keeps
+    // that size while the bar is closed, so the end of the open bar is measured even then.
+    const head = this.el.obsHead, page = document.body;
+    let barEnd = 0;
+    const setBarEnd = (end) => { barEnd = end; page.style.setProperty('--obs-end', `${end}px`); };
+    const fitMap = () => {
+      if (!page.classList.contains('bigMap')) return;
+      const closed = head.classList.contains('closed');
+      head.classList.add('still');
+      head.classList.remove('closed');
+      setBarEnd(Math.ceil(head.getBoundingClientRect().right));
+      head.classList.toggle('closed', closed);
+      head.getBoundingClientRect(); // settle, or the bar would slide
+      head.classList.remove('still');
+    };
+    window.addEventListener('resize', fitMap);
+    this.el.mapSize.addEventListener('click', () => {
+      this.el.mapSize.setAttribute('aria-expanded', String(page.classList.toggle('bigMap')));
+      fitMap();
+    });
+    const sizes = new ResizeObserver(() => {
+      const bar = head.getBoundingClientRect();
+      if (bar.height) {
+        page.style.setProperty('--obs-bar', `${Math.round(bar.height)}px`);
+        if (!barEnd) fitMap();
+        else if (!head.classList.contains('closed') && bar.right > barEnd) setBarEnd(Math.ceil(bar.right)); // a longer day or hour
+      }
+      this.mapDot = this.el.minimap.clientWidth < 60 ? 2 : 1; // bigger dots, or they are lost on the small map
+    });
+    sizes.observe(head);
+    sizes.observe(this.el.minimap);
+    if (this.el.obsPeople) this.el.obsPeople.addEventListener('click', () => this.setObserverList(this.observerList === 'hidden' ? this.listBefore : 'hidden'));
     if (this.el.obsName) this.el.obsName.addEventListener('click', () => this.game.showPerson());
     if (this.el.obsStop) this.el.obsStop.addEventListener('click', () => this.game.unfollow());
     if (this.el.obsPlay) this.el.obsPlay.addEventListener('click', () => this.game.startGame('player'));
@@ -100,6 +173,7 @@ export class UI {
     if (this.el.obsZoomOut) this.el.obsZoomOut.addEventListener('click', () => this.game.zoomObserver(1.25));
     if (this.el.obsList) {
       this.el.obsList.addEventListener('click', (e) => {
+        if (e.target.closest('#obsFold')) { this.setObserverList(this.observerList === 'open' ? 'folded' : 'open'); return; }
         const row = e.target.closest('[data-npc]');
         if (!row) return;
         const npc = this.game.npcs.find((n) => n.id === row.dataset.npc);
@@ -111,13 +185,13 @@ export class UI {
   /* ------------------------------------------------------------- observer */
   buildObserverList() {
     this.obsRows.clear();
-    this.el.obsList.innerHTML = '<div class="oh">Townsfolk — tap to follow</div>';
+    this.el.obsRows.innerHTML = '';
     for (const npc of this.game.npcs) {
       const row = document.createElement('div');
       row.className = 'obsRow';
       row.dataset.npc = npc.id;
       row.innerHTML = `<div class="oName">${npc.name}<small></small></div><button class="oFollow">Follow</button>`;
-      this.el.obsList.appendChild(row);
+      this.el.obsRows.appendChild(row);
       this.obsRows.set(npc.id, row);
     }
   }
@@ -130,7 +204,7 @@ export class UI {
       const sub = row.querySelector('small');
       if (sub) {
         if (npc.bodyGone) { row.style.display = 'none'; continue; }
-        row.style.display = '';
+        row.style.display = g.followTarget === npc ? 'none' : ''; // whoever you follow stands above the list
         const doing = npc.dead ? 'dead'
           : npc.ko ? 'knocked out'
             : npc.jailed ? `watch house · ${npc.jailActivity || 'locked up'}`
@@ -142,19 +216,22 @@ export class UI {
                         : npc.fight ? 'fighting'
                           : npc.hidden ? 'asleep at home' : npc.actionLabel;
         setText(sub, `${npc.role} · ${doing}`);
+        if (g.followTarget === npc) setText(this.el.obsDoing, `Following · ${doing}`);
       }
-      const on = g.followTarget === npc;
-      row.classList.toggle('on', on);
-      const btn = row.querySelector('.oFollow');
-      if (btn) setText(btn, on ? 'Following' : 'Follow');
     }
     if (this.el.obsCount) this.el.obsCount.textContent = `${g.npcs.filter((n) => !n.hidden && !n.jailed && !n.dead && !n.ko).length} awake`;
   }
 
-  setObserverListOpen(on) {
-    this.observerListOpen = !!on;
-    if (this.el.obsList) this.el.obsList.classList.toggle('hidden', !on);
-    if (this.el.obsPeople) this.el.obsPeople.textContent = on ? 'Hide list' : 'People';
+  /* 'open', 'folded' to its title (and whoever you follow) with the arrow pointing right, or 'hidden':
+     the whole panel is away, and the button in the top bar brings it back as it was. */
+  setObserverList(state) {
+    if (state !== 'hidden') this.listBefore = state;
+    this.observerList = state;
+    const list = this.el.obsList;
+    list.classList.toggle('hidden', state === 'hidden');
+    list.classList.toggle('folded', state !== 'open');
+    list.querySelector('#obsFold').setAttribute('aria-expanded', String(state === 'open'));
+    this.el.obsPeople.textContent = state === 'hidden' ? 'Show list' : 'Hide list';
   }
 
   setObserverFollow(npc) {
@@ -175,7 +252,7 @@ export class UI {
     if (this.hpr !== hpr) { this.hpr = hpr; this.el.hpFill.style.transform = `scaleX(${hpr})`; }
     if (this.str !== str) { this.str = str; this.el.stFill.style.transform = `scaleX(${str})`; }
     setText(this.el.hpLabel, `${Math.ceil(hp)} / ${Math.round(maxHp)}`);
-    setText(this.el.stLabel, `Stamina ${Math.round(stamina)}`);
+    setText(this.el.stLabel, `${Math.round(stamina)} / ${Math.round(maxStamina)}`);
   }
 
   setGold(gold) {
@@ -201,7 +278,7 @@ export class UI {
     if (html === this.promptShown) return;
     this.promptShown = html;
     if (!html) { this.el.prompt.classList.remove('show'); return; }
-    this.el.prompt.innerHTML = `<kbd>E</kbd>${html}`;
+    this.el.prompt.innerHTML = `<kbd>${this.game.mobile ? 'USE' : 'E'}</kbd>${html}`;
     this.el.prompt.classList.add('show');
   }
 
@@ -308,160 +385,117 @@ export class UI {
   itemRow(id, opts = {}) {
     const it = ITEMS[id];
     if (!it) return '';
-    const count = opts.count ? `<span class="val">×${opts.count}</span>` : '';
-    const sub = opts.sub || (it.kind === 'weapon' ? `weapon · ${it.dmg} damage`
+    const text = opts.sub || (it.kind === 'weapon' ? `weapon · ${it.dmg} damage`
       : it.kind === 'armor' ? `armor · +${it.hp} health`
       : it.kind === 'potion' ? `heals ${it.heal}` : `${it.sell} gold`);
-    return `<div class="row">
-      <div class="left"><span class="glyph">${it.glyph}</span>
-        <div><div class="nm">${it.name}</div><div class="sub">${sub}</div></div></div>
-      <div style="display:flex;gap:6px;align-items:center">${count}${opts.actions || ''}</div>
-    </div>`;
+    return row(`${it.name}${opts.held ? ` ${faint(opts.held)}` : ''}`, [sub(text), opts.more],
+      [opts.count && value(`×${opts.count}`), opts.actions], it.glyph);
   }
 
   inventoryHTML() {
     const g = this.game;
     const ids = Object.keys(g.inv).filter((id) => g.inv[id] > 0);
     const eq = g.player.equipped;
-    let html = `<div class="sect">Equipped</div>`;
-    html += this.itemRow(eq.weapon || 'sword_wood', {
-      sub: `weapon · ${g.player.weaponDmg} damage`,
-      actions: ''
-    });
-    if (eq.armor) {
-      html += this.itemRow(eq.armor, { sub: `armor · +${ITEMS[eq.armor].hp} health`, actions: '' });
-    } else {
-      html += `<div class="row"><div class="left"><span class="glyph">·</span><div><div class="nm">No armor</div>
-        <div class="sub">Craft armor at the workbench</div></div></div></div>`;
-    }
+    let html = section('Equipped');
+    html += this.itemRow(eq.weapon || 'sword_wood', { sub: `weapon · ${g.player.weaponDmg} damage` });
+    html += eq.armor ? this.itemRow(eq.armor) : row('No armor', sub('Craft armor at the workbench'), '', '·');
 
-    html += `<div class="sect">Pack</div>`;
-    if (!ids.length) {
-      html += `<p class="note">Your pack is empty. Gather wood, ore and herbs in the outskirts.</p>`;
-    }
+    html += section('Pack');
+    if (!ids.length) html += note('Your pack is empty. Gather wood, ore and herbs in the outskirts.');
     for (const id of ids) {
       const it = ITEMS[id];
       if (!it) continue;
-      let actions = '';
-      if (it.kind === 'weapon' && eq.weapon !== id) {
-        actions += `<button class="btn" data-act="equip" data-id="${id}">Equip</button>`;
-      }
-      if (it.kind === 'armor' && eq.armor !== id) {
-        actions += `<button class="btn" data-act="equip" data-id="${id}">Wear</button>`;
-      }
-      if (it.kind === 'potion') {
-        actions += `<button class="btn" data-act="use" data-id="${id}">Use</button>`;
-      }
-      if (it.kind === 'tool' && id === 'lantern') {
-        actions += `<button class="btn" data-act="lantern" data-id="${id}">${g.player.lanternOn ? 'Douse' : 'Light'}</button>`;
-      }
-      html += this.itemRow(id, { count: g.inv[id], actions });
+      html += this.itemRow(id, { count: g.inv[id], actions: [
+        it.kind === 'weapon' && eq.weapon !== id && button('Equip', 'equip', { id }),
+        it.kind === 'armor' && eq.armor !== id && button('Wear', 'equip', { id }),
+        it.kind === 'potion' && button('Use', 'use', { id }),
+        it.kind === 'tool' && id === 'lantern' && button(g.player.lanternOn ? 'Douse' : 'Light', 'lantern', { id })
+      ] });
     }
-    html += `<div class="sect">Coin</div>
-      <div class="row"><div class="left"><span class="glyph">◇</span><div><div class="nm">${Math.floor(g.gold)} gold</div>
-      <div class="sub">Sell crafted goods at the market stall</div></div></div></div>
-      <div class="sect">Save</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="openSave">Save &amp; load</button></div>`;
+    html += section('Coin') + row(`${Math.floor(g.gold)} gold`, sub('Sell crafted goods at the market stall'), '', '◇');
+    html += section('Save') + buttons([button('Save &amp; load', 'openSave')]);
     return html;
   }
 
   saveHTML() {
     const bySlot = {};
     for (const s of listSaves()) bySlot[s.slot] = s;
-    const line = (slot) => {
-      const s = bySlot[slot];
-      if (!s) return '<div class="sub">Empty</div>';
+    const about = (s) => {
+      if (!s) return 'Empty';
       const d = new Date(s.savedAt);
       const pad = (n) => String(n).padStart(2, '0');
       const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      return `<div class="sub">Day ${s.day}, ${formatTime(s.hour)}${s.legacy ? ' · from an older build' : ''} · saved ${stamp}</div>`;
+      return `Day ${s.day}, ${formatTime(s.hour)}${s.legacy ? ' · from an older build' : ''} · saved ${stamp}`;
     };
-    const row = (slot, canSave) => {
+    const slotRow = (slot, canSave) => {
       const s = bySlot[slot];
-      return `<div class="row"><div class="left"><div><div class="nm">${SLOT_NAMES[slot]}</div>${line(slot)}</div></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-          ${canSave ? `<button class="btn gold" data-act="saveSlot" data-id="${slot}">Save here</button>` : ''}
-          <button class="btn" data-act="loadSlot" data-id="${slot}" ${s ? '' : 'disabled'}>Load</button>
-          ${s && canSave ? `<button class="btn" data-act="clearSlot" data-id="${slot}">Clear</button>` : ''}
-        </div></div>`;
+      return row(SLOT_NAMES[slot], sub(about(s)), buttons([
+        canSave && button('Save here', 'saveSlot', { gold: true, id: slot }),
+        button('Load', 'loadSlot', { id: slot, off: !s }),
+        s && canSave && button('Clear', 'clearSlot', { id: slot })
+      ]));
     };
-    let html = `<p class="note">Keep your life in Ashfall. A save holds the town, its people, your gold, your pack, the laws and the chronicle.</p>`;
-    if (this.game.observer) html += `<div class="goalbox"><div class="gl">You are observing</div><div class="nm">Save here writes down the town as it stands now. Load starts you as yourself in Ashfall, inside the saved town.</div></div>`;
-    if (this.game.saveNote) html += `<div class="goalbox"><div class="gl">Last action</div><div class="nm">${this.game.saveNote}</div></div>`;
-    html += `<div class="sect">Three save slots</div>`;
-    html += row('1', true) + row('2', true) + row('3', true);
-    html += `<div class="sect">Autosave</div>`;
-    html += row('auto', false);
-    html += `<p class="note">The town saves itself to the autosave slot at the start of each new day and every few minutes of play. Continue on the start screen loads the newest save of all. On a keyboard, F6 saves to Slot 1 and F9 loads the newest save.</p>`;
-    html += `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="help">Back to the journal</button></div>`;
+    let html = note('Keep your life in Ashfall. A save holds the town, its people, your gold, your pack, the laws and the chronicle.');
+    if (this.game.observer) html += box('You are observing', 'Save here writes down the town as it stands now. Load starts you as yourself in Ashfall, inside the saved town.');
+    if (this.game.saveNote) html += box('Last action', this.game.saveNote);
+    html += section('Three save slots');
+    html += slotRow('1', true) + slotRow('2', true) + slotRow('3', true);
+    html += section('Autosave');
+    html += slotRow('auto', false);
+    html += note('The town saves itself to the autosave slot at the start of each new day and every few minutes of play. Continue on the start screen loads the newest save of all. On a keyboard, F6 saves to Slot 1 and F9 loads the newest save.');
+    html += buttons([button('Back to the journal', 'help', { wide: true })], 10);
     return html;
   }
 
   craftHTML() {
     const g = this.game;
-    let html = `<p class="note">The workbench smells of oil and iron. Craft goods to use, or to sell at the market.</p>`;
+    let html = note('The workbench smells of oil and iron. Craft goods to use, or to sell at the market.');
     for (const r of RECIPES) {
       const out = ITEMS[r.out];
       const canMake = g.canCraft(r);
-      const costStr = Object.entries(r.cost).map(([k, v]) => {
+      const cost = Object.entries(r.cost).map(([k, v]) => {
         const have = g.inv[k] || 0;
-        const ok = have >= v;
-        return `<span style="color:${ok ? 'var(--good)' : 'var(--bad)'}">${ITEMS[k].name} ${have}/${v}</span>`;
+        return tint(`${ITEMS[k].name} ${have}/${v}`, good(have >= v));
       }).join(' · ');
-      html += `<div class="row">
-        <div class="left"><span class="glyph">${out.glyph}</span>
-          <div><div class="nm">${out.name}${g.inv[r.out] ? ` <span style="color:var(--muted)">(×${g.inv[r.out]})</span>` : ''}</div>
-          <div class="sub">${costStr}</div>
-          <div class="sub" style="color:var(--gold)">sells for ${out.sell} gold${out.dmg ? ` · ${out.dmg} damage` : ''}${out.hp ? ` · +${out.hp} health` : ''}</div></div></div>
-        <button class="btn ${canMake ? 'gold' : ''}" data-act="craft" data-id="${r.id}" ${canMake ? '' : 'disabled'}>Craft</button>
-      </div>`;
+      html += this.itemRow(r.out, {
+        held: g.inv[r.out] ? `(×${g.inv[r.out]})` : '',
+        sub: cost,
+        more: sub(tint(`sells for ${out.sell} gold${out.dmg ? ` · ${out.dmg} damage` : ''}${out.hp ? ` · +${out.hp} health` : ''}`, GOLD)),
+        actions: button('Craft', 'craft', { gold: canMake, id: r.id, off: !canMake })
+      });
     }
-    html += `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="shop" data-id="forge">Trade at the forge</button></div>`;
+    html += buttons([button('Trade at the forge', 'shop', { wide: true, id: 'forge' })], 10);
     return html;
   }
 
   shopHTML(shopId) {
     const g = this.game;
-    const id = shopId || this.panelArg || g.currentShop || 'market';
-    const s = g.economy && g.economy.shops[id];
-    if (!s) return '<p class="note">The stall is closed.</p>';
+    const shop = shopId || this.panelArg || g.currentShop || 'market';
+    const s = g.economy && g.economy.shops[shop];
+    if (!s) return note('The stall is closed.');
     const keeper = g.npcs.find((n) => n.id === s.keeper);
-    let html = `<p class="note">${keeper ? keeper.name : 'The keeper'} watches the counter. “Coin first, then goods.”</p>
-      <div class="row"><div class="left"><div><div class="nm">${s.name}</div>
-        <div class="sub">till ${Math.floor(s.till)} gold · ${keeper ? keeper.role : 'closed'}</div></div></div></div>
-      <div class="sect">Buy</div>`;
-    for (const [itemId, price] of Object.entries(s.prices)) {
-      const it = ITEMS[itemId];
-      if (!it) continue;
-      const stock = s.stock[itemId] || 0;
-      const afford = g.gold >= price && stock > 0;
-      html += `<div class="row"><div class="left"><span class="glyph">${it.glyph}</span>
-        <div><div class="nm">${it.name}</div><div class="sub">${price} gold · ${stock} in stock</div></div></div>
-        <div style="display:flex;gap:6px">
-          <button class="btn" data-act="buy" data-id="${itemId}" data-shop="${id}" ${afford ? '' : 'disabled'}>Buy</button>
-          <button class="btn" data-act="steal" data-id="${itemId}" data-shop="${id}" ${stock > 0 ? '' : 'disabled'}>Steal</button>
-        </div></div>`;
+    let html = note(`${keeper ? keeper.name : 'The keeper'} watches the counter. “Coin first, then goods.”`);
+    html += row(s.name, sub(`till ${Math.floor(s.till)} gold · ${keeper ? keeper.role : 'closed'}`));
+    html += section('Buy');
+    for (const [id, price] of Object.entries(s.prices)) {
+      const stock = s.stock[id] || 0;
+      html += this.itemRow(id, { sub: `${price} gold · ${stock} in stock`, actions: [
+        button('Buy', 'buy', { id, shop, off: !(g.gold >= price && stock > 0) }),
+        button('Steal', 'steal', { id, shop, off: !(stock > 0) })
+      ] });
     }
-    html += `<div class="sect">Sell</div>`;
+    html += section('Sell');
     const sellable = Object.keys(g.inv).filter((x) => g.inv[x] > 0 && !Object.values(g.player.equipped).includes(x));
-    if (!sellable.length) html += '<p class="note">Nothing in your pack to sell.</p>';
-    for (const itemId of sellable) {
-      const it = ITEMS[itemId];
-      if (!it) continue;
-      const price = g.economy.sellPrice(s, itemId);
-      html += `<div class="row"><div class="left"><span class="glyph">${it.glyph}</span>
-        <div><div class="nm">${it.name} <span style="color:var(--muted)">×${g.inv[itemId]}</span></div>
-        <div class="sub">${price} gold each</div></div></div>
-        <div style="display:flex;gap:6px">
-          <button class="btn" data-act="sell1" data-id="${itemId}" data-shop="${id}">Sell 1</button>
-          <button class="btn" data-act="sellall" data-id="${itemId}" data-shop="${id}">Sell all</button>
-        </div></div>`;
+    if (!sellable.length) html += note('Nothing in your pack to sell.');
+    for (const id of sellable) {
+      html += this.itemRow(id, { held: `×${g.inv[id]}`, sub: `${g.economy.sellPrice(s, id)} gold each`, actions: [
+        button('Sell 1', 'sell1', { id, shop }),
+        button('Sell all', 'sellall', { id, shop })
+      ] });
     }
     if (g.stolenGoods) {
-      html += `<div class="sect">Fence</div><p class="note">Elspeth buys goods with no questions, at a poor price.</p>
-        <div class="row"><div class="left"><div><div class="nm">Stolen goods</div>
-          <div class="sub">${g.stolenGoods} items with no papers</div></div></div>
-          <button class="btn" data-act="fence" data-id="${sellable[0] || 'bread'}">Fence one</button></div>`;
+      html += section('Fence') + note('Elspeth buys goods with no questions, at a poor price.')
+        + row('Stolen goods', sub(`${g.stolenGoods} items with no papers`), button('Fence one', 'fence', { id: sellable[0] || 'bread' }));
     }
     return html;
   }
@@ -469,56 +503,47 @@ export class UI {
   jobsHTML() {
     const g = this.game;
     const e = g.economy;
-    let html = `<p class="note">The notice board by the fountain. Work, bounties and small troubles, written in a dozen hands.</p>`;
+    let html = note('The notice board by the fountain. Work, bounties and small troubles, written in a dozen hands.');
     if (e.activeJob) {
       const j = e.activeJob;
-      html += `<div class="goalbox"><div class="gl">Your job</div><div class="nm">${j.label}</div>
-        ${progressBar((j.progress / j.target) * 100)}
-        <div class="sub" style="margin-top:4px">${j.progress} / ${j.target} · ${j.reward} gold</div></div>
-        <button class="btn wide" data-act="abandonJob">Put the notice back</button>`;
+      html += box('Your job', j.label, [
+        progressBar((j.progress / j.target) * 100),
+        sub(`${j.progress} / ${j.target} · ${j.reward} gold`)
+      ]);
+      html += button('Put the notice back', 'abandonJob', { wide: true });
     } else {
-      html += `<div class="sect">Jobs for hire</div>`;
+      html += section('Jobs for hire');
       for (const j of e.jobs) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${j.label}</div>
-          <div class="sub">${j.reward} gold · ${j.giver}</div></div></div>
-          <button class="btn gold" data-act="takeJob" data-id="${j.id}">Take</button></div>`;
+        html += row(j.label, sub(`${j.reward} gold · ${j.giver}`), button('Take', 'takeJob', { gold: true, id: j.id }));
       }
     }
-    html += `<div class="sect">The town</div>
-      <div class="row"><div class="left"><div><div class="nm">Town fund</div>
-        <div class="sub">wages and public work</div></div></div><span class="val">${Math.floor(e.townFund)}g</span></div>
-      <div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="chronAll">Read the town chronicle</button></div>`;
+    html += section('The town') + row('Town fund', sub('wages and public work'), value(`${Math.floor(e.townFund)}g`));
+    html += buttons([button('Read the town chronicle', 'chronAll', { wide: true })], 10);
     return html;
   }
 
   plotHTML(p) {
-    if (!p) return '<p class="note">No plot.</p>';
+    if (!p) return note('No plot.');
     const g = this.game;
-    let html = `<p class="note">A marked square of land inside the wall. ${p.owner ? '' : 'Rope and posts hold the boundary. It will not stay empty forever.'}</p>
-      <div class="row"><div class="left"><div><div class="nm">Price</div><div class="sub">set by the town hall</div></div></div>
-      <span class="val">${p.price} gold</span></div>`;
+    let html = note(`A marked square of land inside the wall. ${p.owner ? '' : 'Rope and posts hold the boundary. It will not stay empty forever.'}`);
+    html += row('Price', sub('set by the town hall'), value(`${p.price} gold`));
     if (!p.owner) {
       const afford = g.gold >= p.price;
-      html += `<button class="btn gold wide" data-act="buyplot" ${afford ? '' : 'disabled'}>Buy this plot — ${p.price} gold</button>`;
-      if (!afford) html += `<p class="note" style="margin-top:8px">You need ${p.price - Math.floor(g.gold)} more gold. Sell goods, hunt monsters, or gather materials.</p>`;
+      html += button(`Buy this plot — ${p.price} gold`, 'buyplot', { gold: true, wide: true, off: !afford });
+      if (!afford) html += note(`You need ${p.price - Math.floor(g.gold)} more gold. Sell goods, hunt monsters, or gather materials.`, 8);
     } else if (p.owner === 'you') {
       if (!p.built) {
-        html += `<div class="sect">Build</div>
-          <div class="row"><div class="left"><div><div class="nm">Small house</div>
-            <div class="sub">+12 max health · a place of your own</div></div></div>
-            <button class="btn" data-act="build" data-kind="house" ${g.gold >= 320 ? '' : 'disabled'}>Build · 320g</button></div>
-          <div class="row"><div class="left"><div><div class="nm">Trade shop</div>
-            <div class="sub">+5 gold every 30 seconds, forever</div></div></div>
-            <button class="btn" data-act="build" data-kind="shop" ${g.gold >= 480 ? '' : 'disabled'}>Build · 480g</button></div>`;
+        html += section('Build');
+        html += row('Small house', sub('+12 max health · a place of your own'),
+          button('Build · 320g', 'build', { kind: 'house', off: !(g.gold >= 320) }));
+        html += row('Trade shop', sub('+5 gold every 30 seconds, forever'),
+          button('Build · 480g', 'build', { kind: 'shop', off: !(g.gold >= 480) }));
       } else {
-        html += `<div class="goalbox"><div class="gl">Your building</div>
-          <div class="nm">${p.built === 'house' ? 'Your house' : 'Your shop'}</div>
-          <div class="sub" style="margin-top:4px">${p.built === 'house' ? '+12 max health while you own it.' : 'Earns 5 gold every 30 seconds.'}</div></div>`;
+        html += box('Your building', p.built === 'house' ? 'Your house' : 'Your shop',
+          sub(p.built === 'house' ? '+12 max health while you own it.' : 'Earns 5 gold every 30 seconds.'));
       }
     } else {
-      html += `<div class="goalbox"><div class="gl">Owned</div>
-        <div class="nm">${p.owner}</div>
-        <div class="sub" style="margin-top:4px">This plot belongs to a townsfolk now. Other plots may still be free.</div></div>`;
+      html += box('Owned', p.owner, sub('This plot belongs to a townsfolk now. Other plots may still be free.'));
     }
     return html;
   }
@@ -528,179 +553,131 @@ export class UI {
     const g = this.game;
     const d = npc.dialogue();
     const r = d.relation || { aff: 0, love: 0, status: 'stranger', married: false, engaged: false, spouse: null, children: [], parents: [] };
-    const pct = clamp(d.goalRatio, 0, 1) * 100;
-    const affBar = clamp((r.aff + 100) / 200, 0, 1) * 100;
-    const loveBar = clamp(r.love, 0, 100);
     const label = r.married ? 'married to you' : r.engaged ? 'engaged to you' : r.status;
-    let fam = '';
-    if (r.spouse) fam += `<div class="row"><div class="left"><div class="nm">Spouse</div></div><span class="val">${r.spouse}</span></div>`;
-    if (r.parents.length) fam += `<div class="row"><div class="left"><div class="nm">Parents</div></div><span class="val">${r.parents.join(', ')}</span></div>`;
-    if (r.children.length) fam += `<div class="row"><div class="left"><div class="nm">Children</div></div><span class="val">${r.children.join(', ')}</span></div>`;
-
-    const js = g.justice.personSummary(npc);
     const canFlirt = npc.age >= 16 && !r.married;
     const canPropose = canFlirt && r.love >= 55 && r.aff >= 45 && !r.engaged;
     const canMarry = r.engaged && !r.married;
+    const canRecruit = g.politics.playerBandit && !npc.bandit && !npc.dead && !npc.jailed && npc.age >= 16
+      && npc.role !== 'Watchman' && npc.role !== 'Guard captain';
+    const social = (text, kind, gold = false) => button(text, 'social', { gold, kind });
 
-    return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-        <span class="chip" style="padding:4px 10px">${d.role}</span>
-        <span class="chip" style="padding:4px 10px">${d.mood}</span>
-        <span class="chip" style="padding:4px 10px">${d.activity}</span>
-        <span class="chip" style="padding:4px 10px">${d.age} years</span>
-      </div>
-      <div class="quote">“${d.quote}”</div>
-      <div class="goalbox">
-        <div class="gl">${d.goalDone ? 'Life goal — achieved' : 'Life goal'}</div>
-        <div class="nm">${d.goal}</div>
-        ${progressBar(pct)}
-      </div>
-      <div class="sect">Alignment</div>
-      ${barRow(`
-        <div class="nm">${js.label} <span style="color:var(--muted);font-weight:400">${js.score}</span></div>
-        ${progressBar((js.score + 100) / 2, js.score < 0 ? 'var(--bad)' : 'var(--good)')}
-        ${js.case ? `<div class="sub" style="margin-top:4px">${js.case.state === 'open' ? 'The watch is asking about their death' : 'Case ' + js.case.state}</div>` : ''}
-        ${js.accusedIn ? `<div class="sub" style="margin-top:4px">Awaiting trial for ${js.accusedIn.crime}</div>` : ''}
-      `)}
-      <div class="sect">Between you and ${npc.name.split(' ')[0]}</div>
-      ${barRow(`<div class="nm">${label[0].toUpperCase() + label.slice(1)}</div>
-        <div class="sub">Opinion ${r.aff > 0 ? '+' : ''}${r.aff} · affection ${r.love}</div>
-        ${progressBar(affBar)}
-        ${progressBar(loveBar, '#c98a9a')}
-      `)}
-      ${fam}
-      <div class="sect">Say or do something</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="social" data-kind="compliment">Compliment</button>
-        <button class="btn" data-act="social" data-kind="gift">Gift · 10g</button>
-        <button class="btn" data-act="social" data-kind="insult">Insult</button>
-        ${canFlirt ? `<button class="btn" data-act="social" data-kind="flirt">Flirt</button>` : ''}
-        ${canPropose ? `<button class="btn gold" data-act="social" data-kind="propose">Propose</button>` : ''}
-        ${canMarry ? `<button class="btn gold" data-act="social" data-kind="marry">Marry</button>` : ''}
-        ${r.married ? `<button class="btn gold" data-act="social" data-kind="child">Start a family · 150g</button>` : ''}
-      </div>
-      ${npc.dead || npc.jailed ? '' : `<div class="sect">Force</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="attack" data-id="${npc.id}">Draw steel</button>
-        <button class="btn" data-act="mug" data-id="${npc.id}" ${npc.money > 10 ? '' : 'disabled'}>Rob · takes gold</button>
-      </div>
-      <p class="note">Violence is a crime. Someone may see, and the watch will come.</p>`}
-      ${npc.bandit && !npc.dead ? `<div class="sect">The camp</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="camp">Visit the bandit camp</button>
-      </div>` : ''}
-      ${g.politics.playerBandit && !npc.bandit && !npc.dead && !npc.jailed && npc.age >= 16 && npc.role !== 'Watchman' && npc.role !== 'Guard captain' ? `<div class="sect">The camp</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="recruit" data-id="${npc.id}">Ask them to join the bandit camp</button>
-      </div>
-      <p class="note">Greedy, bold or bitter people are the easiest to turn. The watch never joins.</p>` : ''}
-      <p class="note">Townsfolk remember what you say. Kind words make friends. Cruel words make rivals.</p>`;
+    let html = chips([d.role, d.mood, d.activity, `${d.age} years`]) + quote(d.quote);
+    html += box(d.goalDone ? 'Life goal — achieved' : 'Life goal', d.goal, progressBar(clamp(d.goalRatio, 0, 1) * 100));
+    html += alignmentPart(g.justice.personSummary(npc));
+    html += section(`Between you and ${npc.name.split(' ')[0]}`);
+    html += row(label[0].toUpperCase() + label.slice(1), [
+      sub(`Opinion ${r.aff > 0 ? '+' : ''}${r.aff} · affection ${r.love}`),
+      progressBar((r.aff + 100) / 2),
+      progressBar(r.love, '#c98a9a')
+    ]);
+    html += familyPart(r);
+    html += section('Say or do something') + buttons([
+      social('Compliment', 'compliment'),
+      social('Gift · 10g', 'gift'),
+      social('Insult', 'insult'),
+      canFlirt && social('Flirt', 'flirt'),
+      canPropose && social('Propose', 'propose', true),
+      canMarry && social('Marry', 'marry', true),
+      r.married && social('Start a family · 150g', 'child', true)
+    ]);
+    html += forcePart(npc);
+    if (npc.bandit && !npc.dead) html += section('The camp') + buttons([button('Visit the bandit camp', 'camp')]);
+    if (canRecruit) {
+      html += section('The camp') + buttons([button('Ask them to join the bandit camp', 'recruit', { id: npc.id })])
+        + note('Greedy, bold or bitter people are the easiest to turn. The watch never joins.');
+    }
+    html += note('Townsfolk remember what you say. Kind words make friends. Cruel words make rivals.');
+    return html;
   }
 
   hallHTML() {
     const g = this.game;
     const p = g.politics.report();
     const watching = !!g.observer;
-    let html = `<p class="note">The town hall smells of old paper and lamp oil. The council votes here, and the watch answers to whoever holds the seal.</p>`;
-    if (watching) html += `<p class="note">You are watching Ashfall. The town runs on without you. Use “Play yourself” to take part.</p>`;
+    let html = note('The town hall smells of old paper and lamp oil. The council votes here, and the watch answers to whoever holds the seal.');
+    if (watching) html += note('You are watching Ashfall. The town runs on without you. Use “Play yourself” to take part.');
     const mayorSub = p.playerMayor ? 'You hold the seal' : p.vacancy ? `the seat is empty · acting steward ${p.vacancy.steward}` : p.mayor === 'No one' ? 'the seat is empty' : 'elected by the town';
-    html += `<div class="row"><div class="left"><div><div class="nm">Mayor</div>
-      <div class="sub">${mayorSub}</div></div></div>
-      <span class="val">${p.mayor}</span></div>`;
-    html += `<div class="row"><div class="left"><div><div class="nm">Term</div>
-      <div class="sub">${p.termMonths} months (${p.termDays} days) · today is ${p.dateLabel}</div></div></div>
-      <span class="val">${p.term ? `term ${p.term}` : ''}</span></div>`;
-    html += `<div class="row"><div class="left"><div><div class="nm">${p.vacancy ? 'Snap election' : 'Next election'}</div>
-      <div class="sub">Day ${p.electionDay} · ${p.electionDate} · in ${p.electionInDays} day${p.electionInDays === 1 ? '' : 's'}</div></div></div>
-      <span class="val">${p.running ? 'you are standing' : ''}</span></div>`;
+    html += row('Mayor', sub(mayorSub), value(p.mayor));
+    html += row('Term', sub(`${p.termMonths} months (${p.termDays} days) · today is ${p.dateLabel}`), p.term && value(`term ${p.term}`));
+    html += row(p.vacancy ? 'Snap election' : 'Next election',
+      sub(`Day ${p.electionDay} · ${p.electionDate} · in ${days(p.electionInDays)}`), p.running && value('you are standing'));
     if (p.vacancy) {
-      html += `<div class="goalbox"><div class="gl">No mayor in office</div>
-        <div class="nm">${p.vacancy.steward} is acting steward</div>
-        <div class="sub" style="margin-top:4px">The watch looks the other way, rumors fly, and the snap election comes on Day ${p.vacancy.until}.</div></div>`;
+      html += box('No mayor in office', `${p.vacancy.steward} is acting steward`,
+        sub(`The watch looks the other way, rumors fly, and the snap election comes on Day ${p.vacancy.until}.`));
     }
     // green, orange or red, like a traffic light
-    const mood = !p.hasMayor ? 'var(--muted)' : p.approval < p.approvalThreshold ? 'var(--bad)' : p.approval >= 58 ? 'var(--good)' : 'var(--uneasy)';
-    html += `${barRow(`<div class="nm">Mayor approval</div>
-      <div class="sub">${p.hasMayor ? p.approvalMood : 'No mayor holds the seal.'}</div>
-      ${progressBar(p.hasMayor ? p.approval : 0, mood)}`,
-      `<span class="val" style="color:${mood};font-size:16px;min-width:42px;text-align:right">${p.hasMayor ? p.approval + '%' : '—'}</span>`)}
-      <p class="note">Approval follows laws people like, fair arrests and fines, how chest gold is spent, and kept or broken promises. Below ${p.approvalThreshold}% anyone may call a vote of no confidence.</p>`;
+    const mood = !p.hasMayor ? 'var(--muted)' : p.approval < p.approvalThreshold ? BAD : p.approval >= 58 ? GOOD : 'var(--uneasy)';
+    html += row('Mayor approval', [
+      sub(p.hasMayor ? p.approvalMood : 'No mayor holds the seal.'),
+      progressBar(p.hasMayor ? p.approval : 0, mood)
+    ], value(p.hasMayor ? `${p.approval}%` : '—', { color: mood, width: 42, big: true }));
+    html += note(`Approval follows laws people like, fair arrests and fines, how chest gold is spent, and kept or broken promises. Below ${p.approvalThreshold}% anyone may call a vote of no confidence.`);
     if (p.scandal) {
-      html += `<p class="note" style="color:var(--bad)">Scandal: word has spread that ${p.scandal.amount} gold went missing from the town chest under ${p.scandal.byId === 'player' ? 'your' : 'the mayor\'s'} seal. ${p.scandal.witness} found the hole in the ledger.</p>`;
+      html += note(tint(`Scandal: word has spread that ${p.scandal.amount} gold went missing from the town chest under ${p.scandal.byId === 'player' ? 'your' : 'the mayor\'s'} seal. ${p.scandal.witness} found the hole in the ledger.`, BAD));
     }
-    html += `<div class="row"><div class="left"><div><div class="nm">Town chest</div>
-      <div class="sub">Fines and dues fill it. The mayor spends it on rulings.</div></div></div>
-      <span class="val">${Math.floor(p.treasury)} gold</span></div>`;
+    html += row('Town chest', sub('Fines and dues fill it. The mayor spends it on rulings.'), value(`${Math.floor(p.treasury)} gold`));
     if (p.playerMayor && !watching) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Take gold in secret</div>
-        <div class="sub">Slip 20 gold from the chest into your purse. No one sees it happen. The town clerk keeps the ledger, and people talk.</div></div></div>
-        <button class="btn" data-act="embezzle" ${p.embezzleReady && p.treasury >= 20 ? '' : 'disabled'}>Skim 20g</button></div>`;
+      html += row('Take gold in secret', sub('Slip 20 gold from the chest into your purse. No one sees it happen. The town clerk keeps the ledger, and people talk.'),
+        button('Skim 20g', 'embezzle', { off: !(p.embezzleReady && p.treasury >= 20) }));
     }
-    if (p.candidates.length) {
-      html += `<div class="row"><div class="left"><div class="nm">Candidates</div></div><span class="val">${p.candidates.join(', ')}</span></div>`;
-    }
+    if (p.candidates.length) html += row('Candidates', '', value(p.candidates.join(', ')));
     if (p.motion) {
-      html += `<div class="sect">Vote of no confidence</div>
-        <div class="goalbox"><div class="gl">Motion open · ${p.motion.secondsLeft}s left</div>
-          <div class="nm">${p.motion.forV} For / ${p.motion.against} Against</div>
-          <div class="sub" style="margin-top:4px">Called by ${p.motion.byName}. If it passes, the mayor is removed and a snap election follows.</div></div>
-        ${watching ? '' : (p.motion.playerVote ? `<p class="note">You voted ${p.motion.playerVote} the motion.</p>` : `<div style="display:flex;gap:6px;margin-top:6px">
-          <button class="btn gold" data-act="motionVote" data-side="for">Vote for</button>
-          <button class="btn" data-act="motionVote" data-side="against">Vote against</button></div>`)}`;
+      html += section('Vote of no confidence');
+      html += box(`Motion open · ${p.motion.secondsLeft}s left`, `${p.motion.forV} For / ${p.motion.against} Against`,
+        sub(`Called by ${p.motion.byName}. If it passes, the mayor is removed and a snap election follows.`));
+      if (!watching) {
+        html += p.motion.playerVote ? note(`You voted ${p.motion.playerVote} the motion.`) : buttons([
+          button('Vote for', 'motionVote', { gold: true, side: 'for' }),
+          button('Vote against', 'motionVote', { side: 'against' })
+        ], 6);
+      }
     } else if (p.lastMotion && p.lastMotion.state === 'failed') {
-      html += `<p class="note">A vote of no confidence failed on Day ${p.lastMotion.day} (${p.lastMotion.forV} For / ${p.lastMotion.against} Against). The mayor stays.</p>`;
+      html += note(`A vote of no confidence failed on Day ${p.lastMotion.day} (${p.lastMotion.forV} For / ${p.lastMotion.against} Against). The mayor stays.`);
     } else if (!p.playerMayor && p.hasMayor && !p.vacancy && p.approval < p.approvalThreshold && !watching) {
-      html += `<div class="sect">Vote of no confidence</div>
-        <p class="note">Approval is ${p.approval}%, below ${p.approvalThreshold}%. The town would hear a motion to remove the mayor.</p>
-        <button class="btn gold wide" data-act="noConfidence">Call a vote of no confidence</button>`;
+      html += section('Vote of no confidence')
+        + note(`Approval is ${p.approval}%, below ${p.approvalThreshold}%. The town would hear a motion to remove the mayor.`)
+        + button('Call a vote of no confidence', 'noConfidence', { gold: true, wide: true });
     }
 
-    html += `<div class="sect">Laws in force</div>`;
-    if (!p.active.length) html += `<p class="note">No laws yet. The council has not agreed on anything.</p>`;
+    html += section('Laws in force');
+    if (!p.active.length) html += note('No laws yet. The council has not agreed on anything.');
     for (const l of p.active) {
       const sponsor = l.sponsorId && l.sponsorId !== 'player'
-        ? `<button class="btn" style="padding:2px 8px" data-act="viewNpc" data-id="${l.sponsorId}">${l.sponsorName}</button>`
-        : `<b style="color:var(--gold)">${l.sponsorName || 'the council'}</b>`;
-      html += `<div class="row"><div class="left"><div><div class="nm">${l.name}</div><div class="sub">${l.desc}</div>
-        <div class="sub">Passed Day ${l.day} · sponsor ${sponsor} · ${l.forV ?? '?'} For / ${l.against ?? '?'} Against${l.signedBy ? ` · signed by ${l.signedBy}` : ''}</div></div></div>
-        <div style="display:flex;gap:6px;align-items:center">${l.canRepeal && !watching ? `<button class="btn" data-act="repealLaw" data-id="${l.id}">Repeal</button>` : ''}<span class="val">day ${l.day}</span></div></div>`;
+        ? personLink(l.sponsorId, l.sponsorName) : tint(`<b>${l.sponsorName || 'the council'}</b>`, GOLD);
+      html += row(l.name, [
+        sub(l.desc),
+        sub(`Passed Day ${l.day} · sponsor ${sponsor} · ${l.forV ?? '?'} For / ${l.against ?? '?'} Against${l.signedBy ? ` · signed by ${l.signedBy}` : ''}`)
+      ], [l.canRepeal && !watching && button('Repeal', 'repealLaw', { id: l.id }), value(`day ${l.day}`)]);
     }
 
     if (p.open.length) {
-      html += `<div class="sect">Bills before the council</div>`;
+      html += section('Bills before the council');
       for (const b of p.open) {
-        const law = LAWS.find((l) => l.id === b.lawId);
         const votes = Object.values(b.votes);
         const mine = p.playerVotes[b.id];
-        const forV = votes.filter((v) => v === 'for').length + (mine === 'for' ? 1 : 0);
-        const against = votes.filter((v) => v === 'against').length + (mine === 'against' ? 1 : 0);
-        const snap = b.proposalSnapshot;
-        const sponsor = b.proposer === 'player'
-          ? '<b style="color:var(--gold)">You</b>'
-          : (b.proposer ? `<button class="btn" style="padding:2px 8px" data-act="viewNpc" data-id="${b.proposer.id}">${b.proposer.name}</button>` : `<b>${b.sponsorName || 'the council'}</b>`);
-        const title = b.kind === 'repeal' ? `Repeal the ${law.name}` : law.name;
-        html += `<div class="row"><div class="left"><div><div class="nm">${title}</div>
-          <div class="sub">${law.desc}</div>
-          <div class="sub">Sponsor: ${sponsor}</div>
-          <div class="sub">Proposed while pursuing: ${snap ? snap.goal.label : 'unknown'} — ${snap ? snap.reason : 'no snapshot'}</div>
-          <div class="sub" style="color:var(--gold)">${forV} For / ${against} Against · ${mine ? `you voted ${mine}` : 'your vote is open'}</div></div></div>
-          ${watching ? '' : `<div style="display:flex;gap:6px">
-            <button class="btn" data-act="vote" data-id="${b.id}" data-side="for" ${mine ? 'disabled' : ''}>For</button>
-            <button class="btn" data-act="vote" data-id="${b.id}" data-side="against" ${mine ? 'disabled' : ''}>Against</button>
-          </div>`}</div>`;
+        const count = (side) => votes.filter((v) => v === side).length + (mine === side ? 1 : 0);
+        const sponsor = b.proposer === 'player' ? tint('<b>You</b>', GOLD)
+          : b.proposer ? personLink(b.proposer.id, b.proposer.name) : `<b>${b.sponsorName || 'the council'}</b>`;
+        html += row(billTitle(b), [
+          sub(LAWS.find((l) => l.id === b.lawId).desc),
+          sub(`Sponsor: ${sponsor}`),
+          billReason(b),
+          sub(tint(`${count('for')} For / ${count('against')} Against · ${mine ? `you voted ${mine}` : 'your vote is open'}`, GOLD))
+        ], !watching && [
+          button('For', 'vote', { id: b.id, side: 'for', off: mine }),
+          button('Against', 'vote', { id: b.id, side: 'against', off: mine })
+        ]);
       }
     }
 
     if (p.playerMayor && !watching) {
-      html += `<div class="sect">Propose a law</div>`;
-      for (const l of p.available) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${l.name}</div><div class="sub">${l.desc}</div></div></div>
-          <button class="btn gold" data-act="proposeLaw" data-id="${l.id}">Propose</button></div>`;
-      }
+      html += section('Propose a law');
+      for (const l of p.available) html += row(l.name, sub(l.desc), button('Propose', 'proposeLaw', { gold: true, id: l.id }));
       if (p.active.some((l) => l.canRepeal)) {
-        html += `<p class="note">Or propose a repeal bill against a law in force. Use the Repeal button beside the law above.</p>`;
+        html += note('Or propose a repeal bill against a law in force. Use the Repeal button beside the law above.');
       }
     } else if (!watching && p.active.some((l) => l.canRepeal)) {
-      html += `<p class="note">You voted against a law now in force, so you may propose a repeal bill. Use the Repeal button beside that law above.</p>`;
+      html += note('You voted against a law now in force, so you may propose a repeal bill. Use the Repeal button beside that law above.');
     }
 
     if (p.mayorPromise) {
@@ -708,122 +685,81 @@ export class UI {
       const stateText = pr.state === 'kept' ? `kept on Day ${pr.keptDay}`
         : pr.state === 'broken' ? `broken${pr.brokenDay ? ' on Day ' + pr.brokenDay : ''}`
           : pr.state === 'ended' ? 'unfinished — the mayor left office'
-            : `${pr.daysLeft} day${pr.daysLeft === 1 ? '' : 's'} left`;
-      html += `<div class="sect">Campaign promise</div>
-        <div class="row"><div class="left"><div><div class="nm">${pr.label}</div>
-        <div class="sub">${pr.byId === 'player' ? 'Your promise' : pr.byName + "'s promise"} · ${stateText}</div></div></div>
-        <span class="val" style="color:${pr.state === 'kept' ? 'var(--good)' : pr.state === 'broken' ? 'var(--bad)' : 'var(--gold)'}">${pr.state}</span></div>`;
+            : `${days(pr.daysLeft)} left`;
+      html += section('Campaign promise');
+      html += row(pr.label, sub(`${pr.byId === 'player' ? 'Your promise' : pr.byName + "'s promise"} · ${stateText}`),
+        value(pr.state, { color: pr.state === 'kept' ? GOOD : pr.state === 'broken' ? BAD : GOLD }));
     }
 
-    html += `<div class="sect">Mayor's rulings</div>`;
-    if (p.deputies.length) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Deputy watchmen on duty</div>
-        <div class="sub">${p.deputies.map((d) => `${d.name} (until day ${d.until})`).join(' · ')}</div></div></div>
-        <span class="val">${p.deputies.length}</span></div>`;
-    }
+    html += section('Mayor\'s rulings');
+    const onDuty = (people) => sub(people.map((n) => `${n.name} (until day ${n.until})`).join(' · '));
+    if (p.deputies.length) html += row('Deputy watchmen on duty', onDuty(p.deputies), value(p.deputies.length));
     if (p.repairUntil > p.day) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Watch house repaired</div>
-        <div class="sub">The cell locks hold until day ${p.repairUntil}</div></div></div>
-        <span class="val">until day ${p.repairUntil}</span></div>`;
+      html += row('Watch house repaired', sub(`The cell locks hold until day ${p.repairUntil}`), value(`until day ${p.repairUntil}`));
     }
-    if (p.militia.length) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Militia under arms</div>
-        <div class="sub">${p.militia.map((m) => `${m.name} (until day ${m.until})`).join(' · ')}</div></div></div>
-        <span class="val">${p.militia.length}</span></div>`;
-    }
+    if (p.militia.length) html += row('Militia under arms', onDuty(p.militia), value(p.militia.length));
     if (p.bountyUntil > p.day) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Double bounty in force</div>
-        <div class="sub">25 gold for each monster or beast killed beyond the wall</div></div></div>
-        <span class="val">until day ${p.bountyUntil}</span></div>`;
+      html += row('Double bounty in force', sub('25 gold for each monster or beast killed beyond the wall'), value(`until day ${p.bountyUntil}`));
     }
     if (p.playerMayor && !watching) {
       const wait = p.day < p.nextRulingDay;
-      if (wait) html += `<p class="note">The council needs a day between rulings. The next ruling is possible on Day ${p.nextRulingDay}.</p>`;
+      if (wait) html += note(`The council needs a day between rulings. The next ruling is possible on Day ${p.nextRulingDay}.`);
       for (const r of RULINGS) {
-        const afford = p.treasury >= r.cost && !wait;
-        html += `<div class="row"><div class="left"><div><div class="nm">${r.name}</div><div class="sub">${r.desc}</div>
-          <div class="sub" style="color:var(--gold)">costs ${r.cost} gold from the town chest</div></div></div>
-          <button class="btn gold" data-act="ruling" data-id="${r.id}" ${afford ? '' : 'disabled'}>Order</button></div>`;
+        html += row(r.name, [sub(r.desc), sub(tint(`costs ${r.cost} gold from the town chest`, GOLD))],
+          button('Order', 'ruling', { gold: true, id: r.id, off: !(p.treasury >= r.cost && !wait) }));
       }
     } else if (p.mayor !== 'No one') {
-      html += `<p class="note">${p.mayor} can order rulings from the town chest while in office.</p>`;
+      html += note(`${p.mayor} can order rulings from the town chest while in office.`);
     } else if (p.vacancy) {
-      html += `<p class="note">${p.vacancy.steward} keeps the hall as acting steward but cannot spend the town chest. A snap election is set for Day ${p.vacancy.until}.</p>`;
+      html += note(`${p.vacancy.steward} keeps the hall as acting steward but cannot spend the town chest. A snap election is set for Day ${p.vacancy.until}.`);
     } else {
-      html += `<p class="note">No one holds the seal, so no ruling can be ordered. Win an election first.</p>`;
+      html += note('No one holds the seal, so no ruling can be ordered. Win an election first.');
     }
     if (p.rulings.length) {
-      html += `<div class="sect">Recent rulings</div>`;
-      for (const r of p.rulings) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${r.name}</div><div class="sub">Day ${r.day} · ${r.who}</div></div></div></div>`;
-      }
+      html += section('Recent rulings');
+      for (const r of p.rulings) html += row(r.name, sub(`Day ${r.day} · ${r.who}`));
     }
 
     if (p.candidatePromises.length) {
-      html += `<div class="sect">Candidates and promises</div>`;
+      html += section('Candidates and promises');
       for (const cp of p.candidatePromises) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${cp.name}</div>
-          <div class="sub">${cp.promise ? 'Promises: ' + cp.promise : 'Has made no promise yet'}</div></div></div></div>`;
+        html += row(cp.name, sub(cp.promise ? 'Promises: ' + cp.promise : 'Has made no promise yet'));
       }
     }
     if (p.running && !watching && p.promiseChoices.length) {
-      html += `<div class="sect">Your campaign promise</div>
-        <p class="note">Pick one promise for the town. Deliver it after the election to win approval. Ignore it and the town loses faith.</p>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">`;
-      for (const c of p.promiseChoices) {
-        const idVal = c.kind === 'ruling' ? c.rulingId : c.lawId;
-        html += `<button class="btn ${c.chosen ? 'gold' : ''}" data-act="promise" data-kind="${c.kind}" data-id="${idVal}">${c.chosen ? '✓ ' : ''}${c.label}</button>`;
-      }
-      html += `</div>`;
+      html += section('Your campaign promise')
+        + note('Pick one promise for the town. Deliver it after the election to win approval. Ignore it and the town loses faith.')
+        + buttons(p.promiseChoices.map((c) => button(`${c.chosen ? '✓ ' : ''}${c.label}`, 'promise',
+          { gold: c.chosen, kind: c.kind, id: c.kind === 'ruling' ? c.rulingId : c.lawId })));
     }
 
     if (!p.playerMayor && !p.running && !watching) {
-      html += `<div class="sect">Election</div><button class="btn gold wide" data-act="run">Stand for mayor</button>
-        <p class="note">Townsfolk vote for the candidate they like. Compliments, gifts and friendship win votes. A term lasts ${p.termMonths} months.</p>`;
+      html += section('Election') + button('Stand for mayor', 'run', { gold: true, wide: true })
+        + note(`Townsfolk vote for the candidate they like. Compliments, gifts and friendship win votes. A term lasts ${p.termMonths} months.`);
     } else if (!p.playerMayor && p.running && !watching) {
-      html += `<p class="note">You are a candidate. Talk to people to win their vote. The vote is held on Day ${p.electionDay} at 18:00.</p>`;
+      html += note(`You are a candidate. Talk to people to win their vote. The vote is held on Day ${p.electionDay} at 18:00.`);
     }
 
     if (p.recent.length) {
-      html += `<div class="sect">Recent votes</div>`;
+      html += section('Recent votes');
       for (const b of p.recent) {
-        const law = LAWS.find((l) => l.id === b.lawId);
-        const snap = b.proposalSnapshot;
-        const title = b.kind === 'repeal' ? `Repeal the ${law.name}` : law.name;
-        html += `<div class="row"><div class="left"><div><div class="nm">${title}</div>
-          <div class="sub">${b.forV} For / ${b.against} Against · sponsor ${b.sponsorName || 'unknown'}</div>
-          <div class="sub">Proposed while pursuing: ${snap ? snap.goal.label : 'unknown'} — ${snap ? snap.reason : 'no snapshot'}</div></div></div>
-          <span class="val" style="color:${b.state === 'passed' ? 'var(--good)' : 'var(--bad)'}">${b.state}</span></div>`;
+        html += row(billTitle(b), [sub(`${b.forV} For / ${b.against} Against · sponsor ${b.sponsorName || 'unknown'}`), billReason(b)],
+          value(b.state, { color: good(b.state === 'passed') }));
       }
     }
 
-    html += `<div class="sect">The watch</div>`;
-    html += `<div class="row"><div class="left"><div><div class="nm">Watch house</div>
-      <div class="sub">${p.prisoners.length} prisoner${p.prisoners.length === 1 ? '' : 's'} · ${p.outlaws.length} outlaw${p.outlaws.length === 1 ? '' : 's'}</div></div></div>
-      <button class="btn" data-act="watch">Visit</button></div>`;
-    if (p.playerMayor) {
-      html += `<p class="note">As mayor you hold the seal. You can pardon any prisoner or outlaw, friend or rival.</p>`;
-    }
+    html += section('The watch');
+    html += row('Watch house', sub(`${p.prisoners.length} prisoner${p.prisoners.length === 1 ? '' : 's'} · ${p.outlaws.length} outlaw${p.outlaws.length === 1 ? '' : 's'}`),
+      button('Visit', 'watch'));
+    if (p.playerMayor) html += note('As mayor you hold the seal. You can pardon any prisoner or outlaw, friend or rival.');
     if (p.playerOutlaw) {
-      html += `<div class="row"><div class="left"><div><div class="nm">You are a wanted outlaw</div>
-        <div class="sub">${p.playerOutlawDays} days of heat left · the watch may seize you in the square</div></div></div>
-        ${p.playerMayor && !watching ? `<button class="btn gold" data-act="pardonSelf">Pardon yourself</button>` : ''}</div>`;
+      html += row('You are a wanted outlaw', sub(`${p.playerOutlawDays} days of heat left · the watch may seize you in the square`),
+        p.playerMayor && !watching && button('Pardon yourself', 'pardonSelf', { gold: true }));
     }
 
-    const trials = g.justice.report().trials;
-    if (trials.length) {
-      html += `<div class="sect">Court</div>`;
-      for (const t of trials) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${t.accused}</div>
-          <div class="sub">${t.crime} · ${t.state}</div></div></div>
-          ${watching ? '' : `<button class="btn gold" data-act="openTrial" data-id="${t.id}">Attend</button>`}</div>`;
-      }
-    }
-    html += `<div class="sect">Justice</div>
-      <div class="row"><div class="left"><div><div class="nm">Casebook</div>
-        <div class="sub">Open cases, clues and suspects</div></div></div>
-        <button class="btn" data-act="cases">Open</button></div>`;
-    html += `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="relations">See the townsfolk</button></div>`;
+    html += trialsPart('Court', g.justice.report().trials, watching);
+    html += section('Justice') + row('Casebook', sub('Open cases, clues and suspects'), button('Open', 'cases'));
+    html += buttons([button('See the townsfolk', 'relations', { wide: true })], 10);
     return html;
   }
 
@@ -832,19 +768,14 @@ export class UI {
     const cat = this.chronicleCat || 'all';
     const who = this.panelArg && this.panelArg.id ? this.panelArg : null;
     const entries = g.chronicle.list(cat, who, 40);
-    let html = `<p class="note">The notice board by the fountain. Every deed in Ashfall is written down, and people talk about what they read.</p>
-      <div class="cfilter">${CATEGORIES.map((c) => `<button class="btn ${cat === c.id ? 'gold' : ''}" data-act="chronFilter" data-id="${c.id}">${c.name}</button>`).join('')}</div>`;
-    if (who) {
-      html += `<div class="row"><div class="left"><div><div class="nm">Only ${who.name}</div>
-        <div class="sub">a personal life timeline</div></div></div>
-        <button class="btn" data-act="chronAll">All news</button></div>`;
+    let html = note('The notice board by the fountain. Every deed in Ashfall is written down, and people talk about what they read.');
+    html += `<div class="cfilter">${CATEGORIES.map((c) => button(c.name, 'chronFilter', { gold: cat === c.id, id: c.id })).join('')}</div>`;
+    if (who) html += row(`Only ${who.name}`, sub('a personal life timeline'), button('All news', 'chronAll'));
+    if (!entries.length) {
+      html += note(who ? `Nothing is written about ${who.name} on the board yet. Everyone starts with a blank page. Press “All news” to read the whole town chronicle.`
+        : 'Nothing written here yet. The town is still quiet.');
     }
-    if (!entries.length) html += who ? `<p class="note">Nothing is written about ${who.name} on the board yet. Everyone starts with a blank page. Press “All news” to read the whole town chronicle.</p>` : '<p class="note">Nothing written here yet. The town is still quiet.</p>';
-    html += entries.map((e) => `<div class="chron">
-        <div class="chead">${e.catName} · Day ${e.day}, ${formatTime(e.hour)}</div>
-        <div class="ctext">${e.text}</div>
-        ${e.why ? `<div class="cwhy">${e.why}</div>` : ''}
-      </div>`).join('');
+    for (const e of entries) html += entry(e.text, `${e.catName} · Day ${e.day}, ${formatTime(e.hour)}`, e.why);
     return html;
   }
 
@@ -853,39 +784,34 @@ export class UI {
     const p = g.politics;
     const camp = g.justice.camp.filter((n) => !n.dead && !n.jailed);
     const raid = g.justice.raid;
-    let html = `<p class="note">A ring of tents, a cook fire, and hard faces. The camp lives beyond the north-west wall and takes what the town will not give.</p>`;
+    const loot = g.justice.campLoot;
+    let html = note('A ring of tents, a cook fire, and hard faces. The camp lives beyond the north-west wall and takes what the town will not give.');
     if (raid) {
-      html += `<div class="goalbox"><div class="gl">Raid in progress</div><div class="nm">Bandits are marching on Ashfall</div>
-        <div class="sub" style="margin-top:4px">${raid.stolen ? `${raid.stolen} gold taken so far` : 'The town has not seen them yet'}</div></div>`;
+      html += box('Raid in progress', 'Bandits are marching on Ashfall',
+        sub(raid.stolen ? `${raid.stolen} gold taken so far` : 'The town has not seen them yet'));
     } else {
-      html += `<div class="row"><div class="left"><div><div class="nm">Camp chest</div>
-        <div class="sub">${g.justice.campLoot ? `${Math.round(g.justice.campLoot)} gold taken from Ashfall in past raids` : 'no loot yet'}</div></div></div>
-        <span class="val">${camp.length} member${camp.length === 1 ? '' : 's'}</span></div>`;
+      html += row('Camp chest', sub(loot ? `${Math.round(loot)} gold taken from Ashfall in past raids` : 'no loot yet'),
+        value(`${camp.length} member${camp.length === 1 ? '' : 's'}`));
     }
-    html += `<div class="sect">Who lives here</div>`;
-    if (!camp.length) html += `<p class="note">The tents are empty for now.</p>`;
+    html += section('Who lives here');
+    if (!camp.length) html += note('The tents are empty for now.');
     for (const n of camp) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${n.name}</div>
-        <div class="sub">${n.bandit ? 'bandit' : n.role} · ${n.weapon && ITEMS[n.weapon] ? ITEMS[n.weapon].name.toLowerCase() : 'bare hands'}</div></div></div>
-        <span class="val">${n.raid ? 'raiding' : 'at camp'}</span></div>`;
+      const weapon = n.weapon && ITEMS[n.weapon] ? ITEMS[n.weapon].name.toLowerCase() : 'bare hands';
+      html += row(n.name, sub(`${n.bandit ? 'bandit' : n.role} · ${weapon}`), value(n.raid ? 'raiding' : 'at camp'));
     }
-    html += `<div class="sect">Your place in the camp</div>`;
+    html += section('Your place in the camp');
     if (p.playerBandit) {
-      html += `<p class="note">You are one of the camp. The watch will arrest you if it sees you inside the wall.</p>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn gold" data-act="joinRaid">${raid ? 'A raid is under way — join it' : 'March on the town with the camp'}</button>
-          <button class="btn" data-act="leaveCamp">Leave the camp</button>
-        </div>
-        <p class="note">A raid is a real fight. The watch and townsfolk fight back. Leaving the camp does not clear your outlaw charge.</p>`;
+      html += note('You are one of the camp. The watch will arrest you if it sees you inside the wall.')
+        + buttons([
+          button(raid ? 'A raid is under way — join it' : 'March on the town with the camp', 'joinRaid', { gold: true }),
+          button('Leave the camp', 'leaveCamp')
+        ])
+        + note('A raid is a real fight. The watch and townsfolk fight back. Leaving the camp does not clear your outlaw charge.')
+        + section('Recruit a townsperson')
+        + note('Talk to a townsperson you meet and ask them to join the camp. Greedy, bold or bitter people are the easiest to turn.');
     } else {
-      html += `<p class="note">The bandits take anyone with nerve and no love for the watch. Join them and you become a wanted outlaw.</p>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn gold" data-act="joinCamp">Join the bandit camp</button>
-        </div>`;
-    }
-    if (p.playerBandit) {
-      html += `<div class="sect">Recruit a townsperson</div>
-        <p class="note">Talk to a townsperson you meet and ask them to join the camp. Greedy, bold or bitter people are the easiest to turn.</p>`;
+      html += note('The bandits take anyone with nerve and no love for the watch. Join them and you become a wanted outlaw.')
+        + buttons([button('Join the bandit camp', 'joinCamp', { gold: true })]);
     }
     return html;
   }
@@ -895,48 +821,30 @@ export class UI {
     const p = g.politics.report();
     const watching = !!g.observer;
     const mayor = p.playerMayor && !watching;
-    let html = `<p class="note">Cold stone, one lamp, and a guard who changes shifts now and then. Prisoners talk, argue and plot behind the bars.</p>`;
-    html += `<div class="sect">Prisoners</div>`;
-    if (!p.prisoners.length) html += '<p class="note">The cells are empty. The watch is bored.</p>';
+    const pardon = (id) => mayor && button('Pardon', 'pardon', { id });
+    let html = note('Cold stone, one lamp, and a guard who changes shifts now and then. Prisoners talk, argue and plot behind the bars.');
+    html += section('Prisoners');
+    if (!p.prisoners.length) html += note('The cells are empty. The watch is bored.');
     for (const pr of p.prisoners) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${pr.name}</div>
-        <div class="sub">${pr.crime} · ${pr.hours} hours left · ${pr.activity}</div></div></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-          ${watching ? '' : `<button class="btn ${g.gold >= pr.bail ? 'gold' : ''}" data-act="bail" data-id="${pr.id}" ${g.gold >= pr.bail ? '' : 'disabled'}>Bail · ${pr.bail}g</button>`}
-          ${mayor ? `<button class="btn" data-act="pardon" data-id="${pr.id}">Pardon</button>` : ''}
-        </div></div>`;
+      const afford = g.gold >= pr.bail;
+      html += row(pr.name, sub(`${pr.crime} · ${pr.hours} hours left · ${pr.activity}`), buttons([
+        !watching && button(`Bail · ${pr.bail}g`, 'bail', { gold: afford, id: pr.id, off: !afford }),
+        pardon(pr.id)
+      ]));
     }
-    html += `<div class="sect">Wanted outlaws</div>`;
-    if (!p.outlaws.length) html += '<p class="note">No one is on the run. The watch keeps the list short.</p>';
-    for (const o of p.outlaws) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${o.name}</div>
-        <div class="sub">${o.role} · hunted for ${o.days} more day${o.days === 1 ? '' : 's'}</div></div></div>
-        ${mayor ? `<button class="btn" data-act="pardon" data-id="${o.id}">Pardon</button>` : ''}</div>`;
-    }
-    const trials = g.justice.report().trials;
-    if (trials.length) {
-      html += `<div class="sect">Court</div>`;
-      for (const t of trials) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${t.accused}</div>
-          <div class="sub">${t.crime} · ${t.state}</div></div></div>
-          ${watching ? '' : `<button class="btn gold" data-act="openTrial" data-id="${t.id}">Attend</button>`}</div>`;
-      }
-    }
-    html += `<div class="row"><div class="left"><div><div class="nm">Casebook</div>
-      <div class="sub">Open cases and suspects</div></div></div>
-      <button class="btn" data-act="cases">Open</button></div>`;
-    html += `<p class="note">Bail buys a prisoner out early and they remember it. Only the mayor can pardon. Guards change shifts: a bold prisoner may pick the lock.</p>`;
-    if (p.playerJail) {
-      html += `<div class="goalbox"><div class="gl">You are held here</div>
-        <div class="nm">${p.playerJail.crime}</div>
-        <div class="sub" style="margin-top:4px">${Math.ceil(p.playerJail.hours)} hours left</div></div>`;
-    }
+    html += section('Wanted outlaws');
+    if (!p.outlaws.length) html += note('No one is on the run. The watch keeps the list short.');
+    for (const o of p.outlaws) html += row(o.name, sub(`${o.role} · hunted for ${o.days} more day${o.days === 1 ? '' : 's'}`), pardon(o.id));
+    html += trialsPart('Court', g.justice.report().trials, watching);
+    html += row('Casebook', sub('Open cases and suspects'), button('Open', 'cases'));
+    html += note('Bail buys a prisoner out early and they remember it. Only the mayor can pardon. Guards change shifts: a bold prisoner may pick the lock.');
+    if (p.playerJail) html += box('You are held here', p.playerJail.crime, sub(`${Math.ceil(p.playerJail.hours)} hours left`));
     const camp = g.justice.camp.filter((n) => !n.dead && !n.jailed);
     if (camp.length) {
       const raiding = g.justice.raid ? ' They are raiding the town right now.' : '';
-      html += `<div class="sect">Bandit camp</div>
-        <p class="note">${camp.length} outlaw${camp.length === 1 ? '' : 's'} live beyond the north-west wall. They raid the town when the camp is hungry.${raiding}</p>
-        ${watching ? '' : `<button class="btn gold" data-act="posse">Organize a posse${g.politics.playerMayor ? '' : ' · 100g'}</button>`}`;
+      html += section('Bandit camp')
+        + note(`${camp.length} outlaw${camp.length === 1 ? '' : 's'} live beyond the north-west wall. They raid the town when the camp is hungry.${raiding}`);
+      if (!watching) html += button(`Organize a posse${g.politics.playerMayor ? '' : ' · 100g'}`, 'posse', { gold: true });
     }
     return html;
   }
@@ -944,112 +852,96 @@ export class UI {
   jailHTML() {
     const g = this.game;
     const j = g.politics.playerJail;
-    if (!j) return '<p class="note">The door is open. You are free.</p>';
-    return `<p class="note">The watch house smells of wet stone and old straw. A guard walks the corridor.</p>
-      <div class="goalbox"><div class="gl">Charged with</div>
-        <div class="nm">${j.crime}</div>
-        <div class="sub" style="margin-top:4px">${Math.ceil(j.hours)} of ${j.total} hours left · fine ${j.fine} gold · bail ${j.bail} gold</div>
-        ${progressBar((1 - j.hours / j.total) * 100)}
-      </div>
-      <div class="sect">What will you do?</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="jailWait">Wait an hour</button>
-        <button class="btn ${g.gold >= j.bail ? 'gold' : ''}" data-act="jailBail" ${g.gold >= j.bail ? '' : 'disabled'}>Pay bail · ${j.bail}g</button>
-        <button class="btn" data-act="jailPick">Pick the lock</button>
-      </div>
-      <p class="note">Time passes while you sit here. Bail is quick and clean. A lockpick is quicker, but the escape is a crime: the watch will hunt you as a wanted outlaw until the mayor pardons you or your heat fades.</p>
-      ${g.justice.trials.filter((t) => t.accused === 'player' && t.state !== 'done').map((t) => `<div class="row"><div class="left"><div><div class="nm">Your trial is ${t.state === 'preparing' ? 'being set' : 'in session'}</div>
-        <div class="sub">${t.crime} · ${t.state === 'preparing' ? Math.max(0, Math.ceil(t.timer)) + 's' : Math.max(0, Math.ceil(t.timer)) + 's left'}</div></div></div>
-        <button class="btn gold" data-act="openTrial" data-id="${t.id}">Go to court</button></div>`).join('')}`;
+    if (!j) return note('The door is open. You are free.');
+    const afford = g.gold >= j.bail;
+    let html = note('The watch house smells of wet stone and old straw. A guard walks the corridor.');
+    html += box('Charged with', j.crime, [
+      sub(`${Math.ceil(j.hours)} of ${j.total} hours left · fine ${j.fine} gold · bail ${j.bail} gold`),
+      progressBar((1 - j.hours / j.total) * 100)
+    ]);
+    html += section('What will you do?') + buttons([
+      button('Wait an hour', 'jailWait'),
+      button(`Pay bail · ${j.bail}g`, 'jailBail', { gold: afford, off: !afford }),
+      button('Pick the lock', 'jailPick')
+    ]);
+    html += note('Time passes while you sit here. Bail is quick and clean. A lockpick is quicker, but the escape is a crime: the watch will hunt you as a wanted outlaw until the mayor pardons you or your heat fades.');
+    for (const t of g.justice.trials) {
+      if (t.accused !== 'player' || t.state === 'done') continue;
+      const preparing = t.state === 'preparing';
+      html += row(`Your trial is ${preparing ? 'being set' : 'in session'}`,
+        sub(`${t.crime} · ${Math.max(0, Math.ceil(t.timer))}s${preparing ? '' : ' left'}`),
+        button('Go to court', 'openTrial', { gold: true, id: t.id }));
+    }
+    return html;
   }
 
   bodyHTML(body) {
     const g = this.game;
-    if (!body) return '<p class="note">Nothing here.</p>';
-    const v = body.npc;
+    if (!body) return note('Nothing here.');
+    const { npc: v, id } = body;
     const c = g.justice.cases.find((x) => x.body === body);
-    return `<p class="note">${body.found ? 'The watch has seen this scene. The body lies where it fell.' : v.name + ' lies still. This is not sleep.'}</p>
-      <div class="row"><div class="left"><div><div class="nm">${v.name}</div>
-        <div class="sub">${v.role} · died Day ${body.day}, ${formatTime(body.hour)}</div></div></div>
-        <span class="val">${body.weapon}</span></div>
-      ${c ? `<div class="row"><div class="left"><div><div class="nm">Case ${c.id.replace('case', '#')}</div>
-        <div class="sub">${c.state} · ${c.clues.length} clues</div></div></div>
-        <button class="btn" data-act="case" data-id="${c.id}">Casebook</button></div>` : ''}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-        ${body.found
-          ? `<button class="btn" data-act="inspect" data-id="${body.id}">Inspect the scene</button>`
-          : `<button class="btn gold" data-act="inspect" data-id="${body.id}">Check the body</button>
-        <button class="btn" data-act="hideBody" data-id="${body.id}">Hide the body</button>
-        <button class="btn" data-act="reportBody" data-id="${body.id}">Report the body</button>`}
-      </div>
-      <p class="note">Checking the body raises the alarm and brings the watch. Hiding it keeps the town ignorant, unless someone sees you. Inspecting a known scene can add a clue.</p>`;
+    let html = note(body.found ? 'The watch has seen this scene. The body lies where it fell.' : v.name + ' lies still. This is not sleep.');
+    html += row(v.name, sub(`${v.role} · died Day ${body.day}, ${formatTime(body.hour)}`), value(body.weapon));
+    if (c) {
+      html += row(`Case ${c.id.replace('case', '#')}`, sub(`${c.state} · ${c.clues.length} clues`), button('Casebook', 'case', { id: c.id }));
+    }
+    html += buttons(body.found ? [button('Inspect the scene', 'inspect', { id })] : [
+      button('Check the body', 'inspect', { gold: true, id }),
+      button('Hide the body', 'hideBody', { id }),
+      button('Report the body', 'reportBody', { id })
+    ], 10);
+    html += note('Checking the body raises the alarm and brings the watch. Hiding it keeps the town ignorant, unless someone sees you. Inspecting a known scene can add a clue.');
+    return html;
   }
 
   casesHTML() {
     const g = this.game;
     const r = g.justice.report();
-    let html = `<p class="note">The watch keeps a book of every death it cannot explain. You can help, or meddle.</p>
-      <div class="row"><div class="left"><div><div class="nm">Your alignment</div><div class="sub">${r.label}</div></div></div>
-      <span class="val">${r.alignment}</span></div>`;
-    html += `<div class="sect">Open cases</div>`;
+    const kind = (c) => (c.type === 'theft' ? 'theft' : 'murder');
+    const read = (c) => button('Read', 'case', { id: c.id });
+    let html = note('The watch keeps a book of every death it cannot explain. You can help, or meddle.');
+    html += row('Your alignment', sub(r.label), value(r.alignment));
+    html += section('Open cases');
     const open = r.cases.filter((c) => c.state === 'open');
-    if (!open.length) html += '<p class="note">No open cases. Ashfall is quiet, for now.</p>';
+    if (!open.length) html += note('No open cases. Ashfall is quiet, for now.');
     for (const c of open) {
-      html += barRow(`<div class="nm">${c.victim}</div>
-        <div class="sub">${c.type === 'theft' ? 'theft' : 'murder'} · ${c.detective} · ${Math.min(c.progress, c.needed)} / ${c.needed} leads</div>
-        ${progressBar((c.progress / c.needed) * 100)}`,
-        `<button class="btn" data-act="case" data-id="${c.id}">Read</button>`);
+      html += row(c.victim, [
+        sub(`${kind(c)} · ${c.detective} · ${Math.min(c.progress, c.needed)} / ${c.needed} leads`),
+        progressBar((c.progress / c.needed) * 100)
+      ], read(c));
     }
     const closed = r.cases.filter((c) => c.state !== 'open');
-    if (closed.length) {
-      html += `<div class="sect">Closed cases</div>`;
-      for (const c of closed) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${c.victim}</div>
-          <div class="sub">${c.type === 'theft' ? 'theft' : 'murder'} · ${c.state === 'cold' ? 'cold' : 'solved'}</div></div></div>
-          <button class="btn" data-act="case" data-id="${c.id}">Read</button></div>`;
-      }
-    }
-    if (r.trials.length) {
-      html += `<div class="sect">Trials</div>`;
-      for (const t of r.trials) {
-        html += `<div class="row"><div class="left"><div><div class="nm">${t.accused}</div>
-          <div class="sub">${t.crime} · ${t.state}</div></div></div>
-          <button class="btn gold" data-act="openTrial" data-id="${t.id}">Attend</button></div>`;
-      }
-    }
-    if (r.bodies.length) {
-      html += `<div class="sect">Bodies in the open</div>`;
-      for (const b of r.bodies) html += `<div class="row"><div class="left"><div class="nm">${b.name}</div></div></div>`;
-    }
+    if (closed.length) html += section('Closed cases');
+    for (const c of closed) html += row(c.victim, sub(`${kind(c)} · ${c.state === 'cold' ? 'cold' : 'solved'}`), read(c));
+    html += trialsPart('Trials', r.trials);
+    if (r.bodies.length) html += section('Bodies in the open');
+    for (const b of r.bodies) html += row(b.name);
     return html;
   }
 
   caseHTML(c) {
-    if (!c) return '<p class="note">No case file.</p>';
-    const g = this.game;
+    if (!c) return note('No case file.');
     const isTheft = c.type === 'theft';
-    let html = `<p class="note">Case ${c.id.replace('case', '#')} · opened Day ${c.day}. ${c.state === 'cold' ? 'The trail has gone cold.' : c.state === 'open' ? 'The watch is still working.' : 'The case is closed.'}</p>
-      <div class="row"><div class="left"><div><div class="nm">${isTheft ? 'Theft at ' + c.victim.name + "'s shop" : c.victim.name}</div>
-        <div class="sub">${c.detective ? c.detective.name : 'No detective'} · ${Math.min(c.progress, c.needed)} / ${c.needed} leads</div></div></div>
-        <span class="val">${c.state}</span></div>
-      <div class="sect">Clues</div>`;
-    if (!c.clues.length) html += '<p class="note">No clues yet.</p>';
-    for (const cl of c.clues) html += `<div class="chron"><div class="ctext">${cl.text}</div></div>`;
-    html += `<div class="sect">Suspects</div>`;
-    if (!c.suspects.length) html += '<p class="note">No one stands out yet.</p>';
+    let html = note(`Case ${c.id.replace('case', '#')} · opened Day ${c.day}. ${c.state === 'cold' ? 'The trail has gone cold.' : c.state === 'open' ? 'The watch is still working.' : 'The case is closed.'}`);
+    html += row(isTheft ? 'Theft at ' + c.victim.name + "'s shop" : c.victim.name,
+      sub(`${c.detective ? c.detective.name : 'No detective'} · ${Math.min(c.progress, c.needed)} / ${c.needed} leads`), value(c.state));
+    html += section('Clues');
+    if (!c.clues.length) html += note('No clues yet.');
+    for (const cl of c.clues) html += entry(cl.text);
+    html += section('Suspects');
+    if (!c.suspects.length) html += note('No one stands out yet.');
     for (const s of c.suspects) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${s.name}</div>
-        <div class="sub">suspicion ${Math.round(s.score * 100)}%</div></div></div>
-        ${c.state !== 'cold' ? `<button class="btn" data-act="accuse" data-id="${c.id}" data-npc="${s.id}">Accuse</button>` : ''}</div>`;
+      html += row(s.name, sub(`suspicion ${Math.round(s.score * 100)}%`), c.state !== 'cold' && button('Accuse', 'accuse', { id: c.id, npc: s.id }));
     }
-    if (c.state === 'open') html += `<p class="note">${isTheft ? 'A theft is tried in the town hall. The fine is small, but the shame is not.' : 'An accusation brings the case to the town hall. A wrong accusation shames you.'}</p>`;
+    if (c.state === 'open') {
+      html += note(isTheft ? 'A theft is tried in the town hall. The fine is small, but the shame is not.' : 'An accusation brings the case to the town hall. A wrong accusation shames you.');
+    }
     return html;
   }
 
   trialHTML(t) {
     const g = this.game;
-    if (!t) return '<p class="note">No trial.</p>';
-    const accusedName = t.accused === 'player' ? 'You' : t.accused.name;
+    if (!t) return note('No trial.');
     const left = Math.max(0, Math.ceil(t.timer));
     const state = t.state === 'preparing' ? `The court gathers · ${left}s`
       : t.state === 'hearing' ? `In session · ${left}s`
@@ -1057,113 +949,94 @@ export class UI {
           : t.verdict ? `Verdict: ${t.verdict}` : 'Closed';
     const ev = Math.round(t.evidence * 100);
     const df = Math.round(t.defense * 100);
-    let html = `<p class="note">The town hall is full. The mayor sits beneath the seal, the watch stands to one side, and the gallery leans in.</p>
-      <div class="row"><div class="left"><div><div class="nm">${accusedName}</div>
-        <div class="sub">charged with ${t.crime}</div></div></div><span class="val">${state}</span></div>
-      ${barRow(`
-        <div class="nm" style="font-size:12px">Prosecution ${ev}</div>
-        ${progressBar(ev, 'var(--bad)')}
-        <div class="nm" style="font-size:12px;margin-top:6px">Defence ${df}</div>
-        ${progressBar(df, 'var(--good)')}`)}`;
+    const act = (text, kind, more) => button(text, 'trialAct', { id: t.id, kind, ...more });
+    let html = note('The town hall is full. The mayor sits beneath the seal, the watch stands to one side, and the gallery leans in.');
+    html += row(t.accused === 'player' ? 'You' : t.accused.name, sub(`charged with ${t.crime}`), value(state));
+    html += row(`Prosecution ${ev}`, [progressBar(ev, BAD), name(`Defence ${df}`), progressBar(df, GOOD)]);
     if (t.state === 'hearing') {
-      html += `<div class="sect">Your move</div><div style="display:flex;gap:6px;flex-wrap:wrap">`;
-      if (t.accused === 'player') {
-        html += `<button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="deny">Deny it</button>
-          <button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="alibi">Call a witness</button>
-          <button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="bribe" ${g.gold >= 200 ? '' : 'disabled'}>Bribe · 200g</button>
-          <button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="blame">Blame another</button>`;
-      } else {
-        html += `<button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="speakFor">Speak for them</button>
-          <button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="speakAgainst">Speak against</button>`;
-      }
-      if (t.caseId) html += `<button class="btn" data-act="trialAct" data-id="${t.id}" data-kind="clue">Present evidence</button>`;
-      html += `<button class="btn gold" data-act="trialAct" data-id="${t.id}" data-kind="verdict">Hear the verdict</button></div>
-        <p class="note">The court weighs evidence, witnesses and the mood of the town. The mayor's friendships matter.</p>`;
+      html += section('Your move') + buttons([
+        t.accused === 'player' ? [
+          act('Deny it', 'deny'),
+          act('Call a witness', 'alibi'),
+          act('Bribe · 200g', 'bribe', { off: !(g.gold >= 200) }),
+          act('Blame another', 'blame')
+        ] : [
+          act('Speak for them', 'speakFor'),
+          act('Speak against', 'speakAgainst')
+        ],
+        t.caseId && act('Present evidence', 'clue'),
+        act('Hear the verdict', 'verdict', { gold: true })
+      ]) + note('The court weighs evidence, witnesses and the mood of the town. The mayor\'s friendships matter.');
     } else if (t.state === 'preparing') {
-      html += `<p class="note">The trial begins soon. Spend the time well.</p>`;
+      html += note('The trial begins soon. Spend the time well.');
     } else if (t.state === 'done') {
-      html += `<div class="goalbox"><div class="gl">Verdict</div><div class="nm">${t.verdict}</div></div>`;
+      html += box('Verdict', t.verdict);
     }
     return html;
   }
 
   relationsHTML() {
     const g = this.game;
-    const list = g.social.townList();
-    let html = `<p class="note">What Ashfall thinks of you. Talk, give gifts and stand by people to change this list.</p>`;
-    for (const e of list) {
-      const color = e.status === 'rival' ? 'var(--bad)' : (e.status === 'spouse' || e.status === 'lover') ? '#d99a9a' : 'var(--good)';
+    let html = note('What Ashfall thinks of you. Talk, give gifts and stand by people to change this list.');
+    for (const e of g.social.townList()) {
+      const color = e.status === 'rival' ? BAD : (e.status === 'spouse' || e.status === 'lover') ? '#d99a9a' : GOOD;
       const extra = [e.spouse ? `married to ${e.spouse}` : '', e.children.length ? `${e.children.length} children` : ''].filter(Boolean).join(' · ');
-      html += barRow(`<div class="nm">${e.npc.name}</div>
-        <div class="sub">${e.status} · opinion ${e.aff > 0 ? '+' : ''}${e.aff}${extra ? ' · ' + extra : ''}</div>
-        ${progressBar((e.aff + 100) / 2, color)}`,
-        `<span class="val" style="min-width:84px;text-align:right">${e.npc.role}</span>`);
+      html += row(e.npc.name, [
+        sub(`${e.status} · opinion ${e.aff > 0 ? '+' : ''}${e.aff}${extra ? ' · ' + extra : ''}`),
+        progressBar((e.aff + 100) / 2, color)
+      ], value(e.npc.role, { width: 84 }));
     }
-    html += `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="hall">Town hall</button></div>`;
+    html += buttons([button('Town hall', 'hall', { wide: true })], 10);
     return html;
   }
 
   helpHTML() {
     const g = this.game;
-    return `<div class="sect">Goal</div>
-      <p class="note">Survive the outskirts, gather materials, craft at the town workbench, and sell at the market.
-      Save gold for an empty plot inside the wall and build your own house or shop. Townsfolk compete for the same plots.</p>
-      <div class="sect">Controls</div>
-      ${g.mobile ? `
-      <div class="row"><div class="left"><div class="nm">Move</div></div><span class="val">Drag the left half</span></div>
-      <div class="row"><div class="left"><div class="nm">Look around</div></div><span class="val">Drag the right half</span></div>
-      <div class="row"><div class="left"><div class="nm">Attack</div></div><span class="val">Red sword button</span></div>
-      <div class="row"><div class="left"><div class="nm">Talk · gather · use</div></div><span class="val">USE button</span></div>
-      <div class="row"><div class="left"><div class="nm">Jump · sprint</div></div><span class="val">↑ · » buttons</span></div>
-      <div class="row"><div class="left"><div class="nm">Pack · journal</div></div><span class="val">Bag · ? buttons</span></div>
-      <div class="row"><div class="left"><div class="nm">Casebook · chronicle</div></div><span class="val">🗂 · 📜 buttons</span></div>
-      ` : `
-      <div class="row"><div class="left"><div class="nm">Move · Sprint · Jump</div></div><span class="val">WASD · Shift · Space</span></div>
-      <div class="row"><div class="left"><div class="nm">Look · Attack</div></div><span class="val">Mouse · Left click</span></div>
-      <div class="row"><div class="left"><div class="nm">Interact</div></div><span class="val">E</span></div>
-      <div class="row"><div class="left"><div class="nm">Pack · Journal</div></div><span class="val">I · H</span></div>
-      <div class="row"><div class="left"><div class="nm">Casebook · Chronicle</div></div><span class="val">K · L</span></div>
-      <div class="row"><div class="left"><div class="nm">Weapon · potion · lantern</div></div><span class="val">1 · 2 · 3</span></div>
-      `}
-      <div class="sect">Where things are</div>
-      <div class="row"><div class="left"><div class="nm">Workbench</div><div class="sub">In the open forge, west of the square</div></div></div>
-      <div class="row"><div class="left"><div class="nm">Market stall</div><div class="sub">East side of the square</div></div></div>
-      <div class="row"><div class="left"><div class="nm">Monsters</div><div class="sub">Outside the wall: hounds east, wisps south-west, golems far north-east, crag bears far north</div></div></div>
-      <div class="row"><div class="left"><div class="nm">Beasts and animals</div><div class="sub">Deer, boar and hares roam the meadows and woods around the whole ring. Deer and hares run from you. Boar keep to themselves until struck.</div></div></div>
-      <div class="row"><div class="left"><div class="nm">Plots</div><div class="sub">Six empty squares around the town ring</div></div></div>
-      <div class="sect">Town</div>
-      <div class="row"><div class="left"><div class="nm">Day ${g.world.day} · ${formatTime(g.world.hour)}</div>
-      <div class="sub">${g.npcs.filter((n) => !n.hidden && !n.dead && !n.ko).length} townsfolk awake</div></div></div>
-      <div class="sect">People and power</div>
-      <div class="row"><div class="left"><div><div class="nm">Relationships</div>
-        <div class="sub">Talk, compliment, gift and flirt. People become friends, rivals, lovers, spouses and parents.</div></div></div></div>
-      <div class="row"><div class="left"><div><div class="nm">Town hall</div>
-        <div class="sub">Elections, bills, laws and the mayor's rulings. The town chest pays for rulings like a militia, a double bounty, a feast or poor relief.</div></div></div></div>
-      <div class="row"><div class="left"><div><div class="nm">Shops and work</div>
-        <div class="sub">Buy and sell at the bakery, tavern, market and forge. Take jobs at the notice board. Steal if you dare, then fence the goods at the tavern.</div></div></div>
-        <span class="val">notice board</span></div>
-      <div class="row"><div class="left"><div><div class="nm">Secrets</div>
-        <div class="sub">Gossip uncovers secrets. Greedy people use them for blackmail. You can bribe, warn or blackmail too.</div></div></div>
-        <span class="val">person page</span></div>
-      <div class="row"><div class="left"><div><div class="nm">Bandit camp</div>
-        <div class="sub">Beyond the north-west wall. Join the camp, march with their raids, or ask a townsperson to join. The watch can ride out against them from the watch house.</div></div></div>
-        <span class="val">north-west</span></div>
-      <div class="row"><div class="left"><div><div class="nm">Justice</div>
-        <div class="sub">Every villager has an alignment. Crimes need a witness with a clear line of sight. Bodies can be hidden or reported. The watch investigates, and the town hall holds trials.</div></div></div>
-        <span class="val">${g.mobile ? '' : 'T · R'}</span></div>
-      <div class="row"><div class="left"><div><div class="nm">Chronicle</div>
-        <div class="sub">Read the notice board by the fountain. News spreads as gossip, and gossip moves opinions.</div></div></div>
-        <span class="val">${g.mobile ? '' : 'L'}</span></div>
-      <div class="row"><div class="left"><div><div class="nm">Watch house</div>
-        <div class="sub">Prisoners serve hours inside. Pay bail, pick the lock, or wait for the mayor's pardon.</div></div></div>
-        <span class="val">north gate</span></div>
-      <div class="sect">Save and load</div>
-      <p class="note">Keep your life in Ashfall. There are three save slots and an autosave that runs at the start of each day.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn gold" data-act="openSave">Save &amp; load</button>
-      </div>
-      <p class="note" style="margin-top:8px">On a keyboard, F6 saves to Slot 1 and F9 loads the newest save.</p>
-      <p class="note" style="margin-top:10px">Tip: monsters and beasts drop meat, hides, teeth and crystals. Wild meat and hides sell well. Crystals make the best blades.</p>`;
+    const controls = g.mobile ? [
+      ['Move', 'Drag the left half'],
+      ['Look around', 'Drag the right half'],
+      ['Attack', 'Red sword button'],
+      ['Talk · gather · use', 'USE button'],
+      ['Jump · sprint', '↑ · » buttons'],
+      ['Pack · journal', 'Bag · ? buttons'],
+      ['Casebook · chronicle', '🗂 · 📜 buttons']
+    ] : [
+      ['Move · Sprint · Jump', 'WASD · Shift · Space'],
+      ['Look · Attack', 'Mouse · Left click'],
+      ['Interact', 'E'],
+      ['Pack · Journal', 'I · H'],
+      ['Casebook · Chronicle', 'K · L'],
+      ['Weapon · potion · lantern', '1 · 2 · 3']
+    ];
+    return [
+      section('Goal'),
+      note(`Survive the outskirts, gather materials, craft at the town workbench, and sell at the market.
+      Save gold for an empty plot inside the wall and build your own house or shop. Townsfolk compete for the same plots.`),
+      section('Controls'),
+      ...controls.map(([what, how]) => row(what, '', value(how))),
+      section('Where things are'),
+      row('Workbench', sub('In the open forge, west of the square')),
+      row('Market stall', sub('East side of the square')),
+      row('Monsters', sub('Outside the wall: hounds east, wisps south-west, golems far north-east, crag bears far north')),
+      row('Beasts and animals', sub('Deer, boar and hares roam the meadows and woods around the whole ring. Deer and hares run from you. Boar keep to themselves until struck.')),
+      row('Plots', sub('Six empty squares around the town ring')),
+      section('Town'),
+      row(`Day ${g.world.day} · ${formatTime(g.world.hour)}`, sub(`${g.npcs.filter((n) => !n.hidden && !n.dead && !n.ko).length} townsfolk awake`)),
+      section('People and power'),
+      row('Relationships', sub('Talk, compliment, gift and flirt. People become friends, rivals, lovers, spouses and parents.')),
+      row('Town hall', sub('Elections, bills, laws and the mayor\'s rulings. The town chest pays for rulings like a militia, a double bounty, a feast or poor relief.')),
+      row('Shops and work', sub('Buy and sell at the bakery, tavern, market and forge. Take jobs at the notice board. Steal if you dare, then fence the goods at the tavern.'), value('notice board')),
+      row('Secrets', sub('Gossip uncovers secrets. Greedy people use them for blackmail. You can bribe, warn or blackmail too.'), value('person page')),
+      row('Bandit camp', sub('Beyond the north-west wall. Join the camp, march with their raids, or ask a townsperson to join. The watch can ride out against them from the watch house.'), value('north-west')),
+      row('Justice', sub('Every villager has an alignment. Crimes need a witness with a clear line of sight. Bodies can be hidden or reported. The watch investigates, and the town hall holds trials.'), !g.mobile && value('T · R')),
+      row('Chronicle', sub('Read the notice board by the fountain. News spreads as gossip, and gossip moves opinions.'), !g.mobile && value('L')),
+      row('Watch house', sub('Prisoners serve hours inside. Pay bail, pick the lock, or wait for the mayor\'s pardon.'), value('north gate')),
+      section('Save and load'),
+      note('Keep your life in Ashfall. There are three save slots and an autosave that runs at the start of each day.'),
+      buttons([button('Save &amp; load', 'openSave', { gold: true })]),
+      note('On a keyboard, F6 saves to Slot 1 and F9 loads the newest save.', 8),
+      note('Tip: monsters and beasts drop meat, hides, teeth and crystals. Wild meat and hides sell well. Crystals make the best blades.', 10)
+    ].join('');
   }
 
   onPanelClick(e) {
@@ -1251,93 +1124,70 @@ export class UI {
     if (!npc) return '';
     const g = this.game;
     const d = npc.dialogue();
-    const s = d.relation || {};
     const timeline = g.chronicle.forNpc(npc, 5);
-    const js = g.justice.personSummary(npc);
     const t = npc.traits;
     const traits = [['Diligence', t.diligence], ['Sociability', t.sociability], ['Greed', t.greed], ['Courage', t.courage], ['Curiosity', t.curiosity]];
     const bonds = npc.bonds();
     const goal = npc.goal || { label: 'No goal', done: false };
-    const pct = clamp(d.goalRatio || 0, 0, 1) * 100;
     const done = npc.lifeSoFar();
     const lean = [['order', npc.politics.order], ['nature', npc.politics.nature], ['trade', npc.politics.trade]]
-      .sort((a, b) => b[1] - a[1])[0];
+      .sort((a, b) => b[1] - a[1])[0][0];
     const following = g.followTarget === npc;
-    const grudgeList = Object.entries(npc.grudges || {})
+    const grudges = Object.entries(npc.grudges || {})
       .filter(([, v]) => v >= 4)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([id, v]) => `${id === 'player' || id === '@player' ? 'you' : ((g.npcs.find((n) => n.id === id) || { name: 'someone' }).name.split(' ')[0])} (${Math.round(v)})`);
+    const pardon = g.politics.playerMayor && button('Pardon', 'pardon', { id: npc.id });
 
-    let fam = '';
-    if (s.spouse) fam += `<div class="row"><div class="left"><div class="nm">Spouse</div></div><span class="val">${s.spouse}</span></div>`;
-    if (s.parents && s.parents.length) fam += `<div class="row"><div class="left"><div class="nm">Parents</div></div><span class="val">${s.parents.join(', ')}</span></div>`;
-    if (s.children && s.children.length) fam += `<div class="row"><div class="left"><div class="nm">Children</div></div><span class="val">${s.children.join(', ')}</span></div>`;
+    const status = npc.dead ? 'dead' : npc.ko ? 'knocked out' : npc.jailed ? 'in the watch house' : npc.outlaw ? 'wanted outlaw' : npc.hidden ? 'asleep' : d.activity;
+    let html = chips([npc.role, `${d.age} years`, status, d.mood !== status && d.mood]) + quote(npc.thought());
+    html += section('Emergent goal');
+    html += box(goal.done ? 'Achieved — a new goal is forming' : 'Working on it', goal.label, progressBar(clamp(d.goalRatio || 0, 0, 1) * 100));
+    if (done.length) html += note(`Earlier goals: ${done.join(' · ')}`);
+    html += alignmentPart(g.justice.personSummary(npc));
+    html += forcePart(npc);
+    html += section('Personality');
+    for (const [trait, v] of traits) html += row(`${trait} ${faint(Math.round(v * 100), 'light')}`, progressBar(v * 100));
+    html += section('Bonds');
+    if (!bonds.length) html += note('No close bonds yet. They keep to themselves.');
+    for (const b of bonds) html += row(`${b.name} ${faint(b.status, 'tiny')}`, '', value(`${b.aff > 0 ? '+' : ''}${b.aff}`, { color: good(b.aff >= 0) }));
+    html += familyPart(d.relation || {});
+    html += this.secretsHTML(npc);
 
-    const statusChip = npc.dead ? 'dead' : npc.ko ? 'knocked out' : npc.jailed ? 'in the watch house' : npc.outlaw ? 'wanted outlaw' : npc.hidden ? 'asleep' : d.activity;
-    const chips = [npc.role, `${d.age} years`, statusChip, d.mood === statusChip ? null : d.mood].filter(Boolean);
-    return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
-        ${chips.map((x) => `<span class="chip" style="padding:4px 10px">${x}</span>`).join('\n        ')}
-      </div>
-      <div class="quote">“${npc.thought()}”</div>
-      <div class="sect">Emergent goal</div>
-      <div class="goalbox">
-        <div class="gl">${goal.done ? 'Achieved — a new goal is forming' : 'Working on it'}</div>
-        <div class="nm">${goal.label}</div>
-        ${progressBar(pct)}
-      </div>
-      ${done.length ? `<p class="note">Earlier goals: ${done.join(' · ')}</p>` : ''}
-      <div class="sect">Alignment</div>
-      ${barRow(`
-        <div class="nm">${js.label} <span style="color:var(--muted);font-weight:400">${js.score}</span></div>
-        ${progressBar((js.score + 100) / 2, js.score < 0 ? 'var(--bad)' : 'var(--good)')}
-        ${js.case ? `<div class="sub" style="margin-top:4px">${js.case.state === 'open' ? 'The watch is asking about their death' : 'Case ' + js.case.state}</div>` : ''}
-        ${js.accusedIn ? `<div class="sub" style="margin-top:4px">Awaiting trial for ${js.accusedIn.crime}</div>` : ''}
-      `)}
-      ${npc.dead || npc.jailed ? '' : `<div class="sect">Force</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" data-act="attack" data-id="${npc.id}">Draw steel</button>
-        <button class="btn" data-act="mug" data-id="${npc.id}" ${npc.money > 10 ? '' : 'disabled'}>Rob · takes gold</button>
-      </div>
-      <p class="note">Violence is a crime. Someone may see, and the watch will come.</p>`}
-      <div class="sect">Personality</div>
-      ${traits.map(([n, v]) => barRow(`<div class="nm" style="font-size:13px">${n} <span style="color:var(--muted);font-weight:400">${Math.round(v * 100)}</span></div>
-        ${progressBar(v * 100)}`)).join('')}
-      <div class="sect">Bonds</div>
-      ${bonds.length ? bonds.map((b) => `<div class="row"><div class="left"><div class="nm">${b.name} <span style="color:var(--muted);font-size:11px">${b.status}</span></div></div>
-        <span class="val" style="color:${b.aff < 0 ? 'var(--bad)' : 'var(--good)'}">${b.aff > 0 ? '+' : ''}${b.aff}</span></div>`).join('') : '<p class="note">No close bonds yet. They keep to themselves.</p>'}
-      ${fam}
-      ${this.secretsHTML(npc)}
-      <div class="sect">Right now</div>
-      <div class="row"><div class="left"><div><div class="nm">${npc.dead ? (npc.bodyGone ? 'Dead — taken away for burial' : 'Dead — the body lies where it fell') : npc.ko ? 'Knocked out — will get up or die' : npc.jailed ? 'Held by the watch' : npc.outlaw ? 'On the run from the watch' : npc.hidden ? 'Asleep at home' : npc.actionLabel}</div>
-        <div class="sub">${npc.dead ? `${npc.nearPlace()} · at rest` : npc.ko ? `${npc.actionLabel} · on the ground` : `${npc.jailed ? npc.jailActivity || 'locked up' : npc.nearPlace()} · ${npc.state === 'go' ? 'on the way' : 'in place'}${npc.talkingTo ? ' · with ' + npc.talkingTo.name.split(' ')[0] : ''}`}</div></div></div></div>
-      ${npc.jailed ? `<div class="sect">Watch house</div>
-      <div class="goalbox"><div class="gl">Held for ${npc.crime || 'a crime'}</div>
-        <div class="nm">${Math.ceil(npc.jailHours)} hours left</div>
-        <div class="sub" style="margin-top:4px">${npc.jailActivity || 'locked up'} · bail ${npc.bail} gold</div></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn ${g.gold >= npc.bail ? 'gold' : ''}" data-act="bail" data-id="${npc.id}" ${g.gold >= npc.bail ? '' : 'disabled'}>Pay bail · ${npc.bail}g</button>
-        ${g.politics.playerMayor ? `<button class="btn" data-act="pardon" data-id="${npc.id}">Pardon</button>` : ''}
-      </div>` : ''}
-      ${npc.outlaw ? `<div class="sect">Wanted</div>
-      <div class="goalbox"><div class="gl">Outlaw</div>
-        <div class="nm">Hunted for ${Math.max(0, npc.wantedUntilDay - g.world.day)} more days</div>
-        <div class="sub" style="margin-top:4px">Keeps away from the square. The watch looks for them.</div></div>
-      ${g.politics.playerMayor ? `<div style="display:flex;gap:6px"><button class="btn" data-act="pardon" data-id="${npc.id}">Pardon</button></div>` : ''}` : ''}
-      <div class="sect">Life timeline</div>
-      ${timeline.length ? timeline.map((e) => `<div class="chron"><div class="chead">Day ${e.day}, ${formatTime(e.hour)} · ${e.catName}</div><div class="ctext">${e.text}</div></div>`).join('')
-    : '<p class="note">Nothing written about them on the board yet.</p>'}
-      <div class="sect">Politics</div>
-      <div class="row"><div class="left"><div><div class="nm">Cares most about ${lean[0] === 'order' ? 'order' : lean[0] === 'nature' ? 'the wilds' : 'trade'}</div>
-        <div class="sub">Ambition ${Math.round((npc.politics.ambition || 0) * 100)} · ${g.politics.mayor === npc ? 'mayor' : g.politics.candidates.includes(npc) ? 'candidate' : 'not standing'}</div>
-        <div class="sub">Approval of the mayor: ${g.politics.hasMayor() ? g.politics.approvalOf(npc) + '%' : 'no mayor'}</div>
-        ${grudgeList.length ? `<div class="sub">Grudges: ${grudgeList.join(' · ')}</div>` : ''}</div></div></div>
-      <div style="display:flex;gap:8px;margin-top:10px">
-        <button class="btn ${following ? '' : 'gold'} wide" data-act="follow" data-id="${npc.id}">${following ? 'Following — stop' : 'Follow ' + npc.name.split(' ')[0]}</button>
-      </div>
-      <div style="display:flex;gap:8px;margin-top:8px">
-        <button class="btn wide" data-act="chronPerson" data-id="${npc.id}">Read their whole chronicle</button>
-      </div>`;
+    html += section('Right now');
+    const now = npc.dead ? (npc.bodyGone ? 'Dead — taken away for burial' : 'Dead — the body lies where it fell')
+      : npc.ko ? 'Knocked out — will get up or die'
+        : npc.jailed ? 'Held by the watch'
+          : npc.outlaw ? 'On the run from the watch'
+            : npc.hidden ? 'Asleep at home' : npc.actionLabel;
+    const where = npc.dead ? `${npc.nearPlace()} · at rest`
+      : npc.ko ? `${npc.actionLabel} · on the ground`
+        : `${npc.jailed ? npc.jailActivity || 'locked up' : npc.nearPlace()} · ${npc.state === 'go' ? 'on the way' : 'in place'}${npc.talkingTo ? ' · with ' + npc.talkingTo.name.split(' ')[0] : ''}`;
+    html += row(now, sub(where));
+    if (npc.jailed) {
+      const afford = g.gold >= npc.bail;
+      html += section('Watch house')
+        + box(`Held for ${npc.crime || 'a crime'}`, `${Math.ceil(npc.jailHours)} hours left`, sub(`${npc.jailActivity || 'locked up'} · bail ${npc.bail} gold`))
+        + buttons([button(`Pay bail · ${npc.bail}g`, 'bail', { gold: afford, id: npc.id, off: !afford }), pardon]);
+    }
+    if (npc.outlaw) {
+      html += section('Wanted')
+        + box('Outlaw', `Hunted for ${Math.max(0, npc.wantedUntilDay - g.world.day)} more days`, sub('Keeps away from the square. The watch looks for them.'))
+        + buttons([pardon]);
+    }
+    html += section('Life timeline');
+    if (!timeline.length) html += note('Nothing written about them on the board yet.');
+    for (const e of timeline) html += entry(e.text, `Day ${e.day}, ${formatTime(e.hour)} · ${e.catName}`);
+    html += section('Politics');
+    html += row(`Cares most about ${lean === 'order' ? 'order' : lean === 'nature' ? 'the wilds' : 'trade'}`, [
+      sub(`Ambition ${Math.round((npc.politics.ambition || 0) * 100)} · ${g.politics.mayor === npc ? 'mayor' : g.politics.candidates.includes(npc) ? 'candidate' : 'not standing'}`),
+      sub(`Approval of the mayor: ${g.politics.hasMayor() ? g.politics.approvalOf(npc) + '%' : 'no mayor'}`),
+      grudges.length && sub(`Grudges: ${grudges.join(' · ')}`)
+    ]);
+    html += buttons([button(following ? 'Following — stop' : 'Follow ' + npc.name.split(' ')[0], 'follow', { gold: !following, wide: true, id: npc.id })], 10);
+    html += buttons([button('Read their whole chronicle', 'chronPerson', { wide: true, id: npc.id })], 8);
+    return html;
   }
 
   secretsHTML(npc) {
@@ -1346,28 +1196,28 @@ export class UI {
     const known = g.secrets.knownAbout(npc);
     let html = '';
     if (known.length) {
-      html += `<div class="sect">Secrets you know</div>`;
-      for (const s of known) html += `<div class="chron"><div class="ctext">${s.text}</div></div>`;
-      html += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-        <button class="btn" data-act="blackmail" data-id="${npc.id}" ${npc.money >= 40 ? '' : 'disabled'}>Blackmail · 40g</button>
-        ${npc.blackmail ? `<button class="btn" data-act="warn" data-id="${npc.id}">Warn them</button>` : ''}
-      </div>`;
+      html += section('Secrets you know');
+      for (const s of known) html += entry(s.text);
+      html += buttons([
+        button('Blackmail · 40g', 'blackmail', { id: npc.id, off: !(npc.money >= 40) }),
+        npc.blackmail && button('Warn them', 'warn', { id: npc.id })
+      ], 6);
     }
     if (npc.blackmail) {
       const by = g.npcs.find((n) => n.id === npc.blackmail.by);
-      html += `<div class="sect">Blackmail</div><p class="note">${by ? by.name : 'Someone'} is squeezing them for ${npc.blackmail.demand} gold a day.</p>
-        <button class="btn" data-act="bribe" data-id="${by ? by.id : ''}">Bribe ${by ? by.name.split(' ')[0] : 'them'} · 60g</button>`;
+      html += section('Blackmail') + note(`${by ? by.name : 'Someone'} is squeezing them for ${npc.blackmail.demand} gold a day.`)
+        + button(`Bribe ${by ? by.name.split(' ')[0] : 'them'} · 60g`, 'bribe', { id: by ? by.id : '' });
     }
     if (g.playerBlackmail && g.playerBlackmail.by === npc.id) {
-      html += `<div class="sect">Your secret</div><p class="note">${npc.name} knows what you did. They want ${g.playerBlackmail.demand} gold.</p>
-        <button class="btn gold" data-act="payBlackmail">Pay · ${g.playerBlackmail.demand}g</button>`;
+      html += section('Your secret') + note(`${npc.name} knows what you did. They want ${g.playerBlackmail.demand} gold.`)
+        + button(`Pay · ${g.playerBlackmail.demand}g`, 'payBlackmail', { gold: true });
     }
     if (npc.revenge) {
-      html += `<div class="sect">Revenge</div><p class="note">They have sworn to settle things with ${npc.revenge.target ? npc.revenge.target.name : 'someone'}.</p>`;
+      html += section('Revenge') + note(`They have sworn to settle things with ${npc.revenge.target ? npc.revenge.target.name : 'someone'}.`);
     }
     if (npc.traveler) {
-      html += `<div class="sect">Traveler</div><p class="note">They came from the road. They will decide whether to stay on Day ${npc.settleDay}.</p>
-        <button class="btn" data-act="shop" data-id="trav${npc.id}">Trade with them</button>`;
+      html += section('Traveler') + note(`They came from the road. They will decide whether to stay on Day ${npc.settleDay}.`)
+        + button('Trade with them', 'shop', { id: `trav${npc.id}` });
     }
     return html;
   }
@@ -1624,6 +1474,7 @@ export class UI {
     const W = this.el.minimap.width, H = this.el.minimap.height;
     const cx = W / 2, cy = H / 2;
     const scale = W / 760; // world units to pixels
+    const dot = this.mapDot || 1;
     ctx.drawImage(this.paintMapBase(W, H, scale), 0, 0);
 
     // monsters and wild animals
@@ -1634,7 +1485,7 @@ export class UI {
       const calmBeast = m.cfg.passive || (m.cfg.neutral && !m.aggro);
       ctx.fillStyle = m.aggro ? '#ff7050' : calmBeast ? 'rgba(205,175,122,.9)' : 'rgba(200,70,50,.85)';
       ctx.beginPath();
-      ctx.arc(x, y, m.type === 'golem' ? 3.6 : m.type === 'bear' ? 3.2 : m.type === 'hare' ? 1.8 : 2.6, 0, 7);
+      ctx.arc(x, y, dot * (m.type === 'golem' ? 3.6 : m.type === 'bear' ? 3.2 : m.type === 'hare' ? 1.8 : 2.6), 0, 7);
       ctx.fill();
     }
 
@@ -1644,7 +1495,7 @@ export class UI {
       const x = cx + n.pos.x * scale, y = cy + n.pos.z * scale;
       ctx.fillStyle = n.goal.done ? '#9be0a0' : '#e0c188';
       ctx.beginPath();
-      ctx.arc(x, y, 2.4, 0, 7);
+      ctx.arc(x, y, dot * 2.4, 0, 7);
       ctx.fill();
     }
 
@@ -1654,6 +1505,7 @@ export class UI {
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(-g.player.facing);
+    ctx.scale(dot, dot);
     ctx.fillStyle = '#f4ead4';
     ctx.beginPath();
     ctx.moveTo(0, -7);
