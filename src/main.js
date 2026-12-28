@@ -166,8 +166,15 @@ class Game {
     // gently introduce the town after the first few seconds
     setTimeout(() => {
       if (!this.started) return;
-      this.ui.toast('Walk west to the forge to craft. East is the market.');
+      this.ui.toast(this.observer ? this.watchingTip() : 'Walk west to the forge to craft. East is the market.');
     }, 9000);
+  }
+
+  /* how to move the view while watching: a drag turns around whoever you follow, and otherwise crosses the town */
+  watchingTip() {
+    const zoom = this.mobile ? 'Pinch to zoom' : 'Scroll to zoom';
+    if (this.followTarget) return `Drag to look around ${this.followTarget.name.split(' ')[0]}. ${zoom}.`;
+    return `Drag to move around the town. ${zoom}${this.mobile ? '' : ', right-drag to turn'}.`;
   }
 
   seedLog() {
@@ -481,7 +488,7 @@ class Game {
       this.ui.log('<b>You</b> sit back and watch Ashfall live its day.');
       this.ui.toast('Pick a townsfolk from the list to follow.');
       this.ui.buildObserverList();
-      this.ui.setObserverListOpen(true);
+      this.ui.setObserverList('open');
       this.ui.updateObserverList();
       this.ui.setObserverClock(this.world.day, this.world.hour);
       this.cameraYaw = 0;
@@ -508,7 +515,7 @@ class Game {
     if (!npc) return;
     this.followTarget = npc;
     this.cameraSnap = true;
-    this.ui.setObserverListOpen(false);
+    this.ui.setObserverList('folded');
     this.ui.setObserverFollow(npc);
     this.ui.toast(`Following ${npc.name}.`);
     this.ui.log(`<b>You</b> are following <b>${npc.name}</b>.`);
@@ -523,7 +530,7 @@ class Game {
     }
     this.followTarget = null;
     this.ui.setObserverFollow(null);
-    this.ui.setObserverListOpen(true);
+    this.ui.setObserverList('open'); // ready to pick someone else
   }
 
   showPerson() {
