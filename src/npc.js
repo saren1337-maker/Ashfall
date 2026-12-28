@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { createHumanoid, createWeaponProp } from './character.js';
+import { createHumanoid, createHammer, createWeaponProp, holdWeapon } from './character.js';
 import { ROLE_ACTIVITY, ITEMS, RECIPES } from './data.js';
 import { nextGoal } from './goals.js';
 import { clamp, lerp, rand, randInt, pick, yawTo, TAU } from './lib.js';
@@ -166,6 +166,7 @@ export class NPC {
     // weapons: nobody gets one for free, except those whose trade starts with one (def.weapon)
     this.weapon = null;
     this.weaponMesh = null;
+    this.toolMesh = null;
     this.weaponPlan = null;
     this.armCooldown = 0;
     this.huntAfter = 0; // in game hours since day 0: no new hunt before this
@@ -175,6 +176,11 @@ export class NPC {
     this.lastThoughtAt = 0;
 
     this.model = createHumanoid(def.look);
+    if (WORK_STYLE[def.role] === 'hammer') {
+      this.toolMesh = createHammer();
+      this.toolMesh.visible = false;
+      holdWeapon(this.model, this.toolMesh);
+    }
     this.root = this.model.root;
     scene.add(this.root);
     if (def.weapon) this.giveWeapon(def.weapon, 'carries', true);
@@ -191,7 +197,7 @@ export class NPC {
     const station = ['bakery', 'tavern', 'hall', 'workshop'].includes(def.work) || (def.role === 'Weaver' && world.places.weaverWork);
     const workKey = def.role === 'Weaver' && world.places.weaverWork ? 'weaverWork' : (WORK_PLACE[def.work] || def.work);
     if (def.role === 'Weaver') this.workName = 'her loom';
-    this.work = this.freeSpot(place(workKey), station ? 0.9 : 1.4);
+    this.work = this.freeSpot(place(workKey), station ? 0.4 : 1.4);
     if (def.work === 'home' && def.role !== 'Weaver') this.work = this.home.clone();
     if (def.work === 'plaza') this.work = this.freeSpot(world.places.plaza.clone().add(new THREE.Vector3(rand(-8, 8), 0, rand(-4, 8))), 1.4);
     // keep a little space of their own, so a crowd does not stand on one spot
@@ -284,6 +290,7 @@ export class NPC {
     if (spot) { this.target.x = spot.x; this.target.z = spot.z; }
     this.path = null;
     this.arrived = false;
+    this.nearTimer = 0;
     // time allowed for the whole trip, set at the start: it must not shrink as they get closer
     this.goTimer = 0;
     this.goLimit = Math.min(240, 30 + Math.hypot(v.x - this.pos.x, v.z - this.pos.z) * 2.2);
@@ -301,9 +308,7 @@ export class NPC {
     this.weapon = id;
     if (this.weaponMesh) this.model.parts.armR.elbow.remove(this.weaponMesh);
     this.weaponMesh = createWeaponProp(id);
-    this.weaponMesh.position.set(0, -0.29, 0.04);
-    this.weaponMesh.rotation.set(2.95, 0, -0.22);
-    this.model.parts.armR.elbow.add(this.weaponMesh);
+    holdWeapon(this.model, this.weaponMesh);
     this.weaponPlan = null;
     if (quiet) return;
     const name = ITEMS[id].name.toLowerCase();
@@ -1382,15 +1387,21 @@ export class NPC {
     const dz = target.z - this.pos.z;
     const d = Math.hypot(dx, dz);
     // two talkers stop a little apart, so they do not push each other around
-    if (d < (this.action === 'social' ? 2.1 : 1.3)) return true;
+    if (d < (this.action === 'social' ? 2.1 : 1.3)) {
+      if (!this.atStation(target)) return true;
+      // behind a table or a bar only the exact place will do, unless somebody is standing on it
+      this.nearTimer += dt;
+      if (d < 0.15 || this.nearTimer > 2.5) return true;
+    }
     const step = this.nextStep(target, dt);
     let nx = step.x - this.pos.x, nz = step.z - this.pos.z;
     const nl = Math.hypot(nx, nz) || 1;
     nx /= nl; nz /= nl;
 
     const speed = this.speed * speedMul * (this.need('energy') > 0.9 ? 0.65 : 1);
-    this.pos.x += nx * speed * dt;
-    this.pos.z += nz * speed * dt;
+    const stride = Math.min(speed * dt, nl);
+    this.pos.x += nx * stride;
+    this.pos.z += nz * stride;
     this.world.resolve(this.pos, 0.4);
     this.pos.y = terrainHeight(this.pos.x, this.pos.z);
 
@@ -1400,6 +1411,32 @@ export class NPC {
     this.moving = true;
     this.curSpeed = speed;
     return false;
+  }
+
+  /** Is this the way to work at a table, a loom or an anvil, where a step off means standing inside it?
+      Someone at work can be called away to a trial or an alarm: then `spot` is somewhere else. */
+  atStation(spot = this.pos) {
+    const { x, z } = this.work;
+    return this.action === 'work' && Math.hypot(spot.x - x, spot.z - z) < 2.5 &&
+      this.world.workSpots.some((s) => Math.hypot(s.x - x, s.z - z) < 1);
+  }
+
+  /** At work in a shop the weapon is put away, and the smith takes up the hammer. */
+  fillHands() {
+    const busy = this.state === 'do' && !this.fight && !this.flee && !this.ko && this.atStation();
+    if (this.weaponMesh) this.weaponMesh.visible = !busy;
+    if (this.toolMesh) this.toolMesh.visible = busy && WORK_STYLE[this.role] === 'hammer'; // not while he serves on the watch
+  }
+
+  /** Take the last step to the exact place, and step back there after being jostled. */
+  keepPlace(dt) {
+    const dx = this.work.x - this.pos.x, dz = this.work.z - this.pos.z, d = Math.hypot(dx, dz);
+    if (d < 0.01) return;
+    const k = Math.min(1, dt * 0.9 / d);
+    this.pos.x += dx * k;
+    this.pos.z += dz * k;
+    this.pos.y = terrainHeight(this.pos.x, this.pos.z);
+    this.root.position.copy(this.pos);
   }
 
   /* Where to walk right now: straight to the target when nothing is in the way, otherwise to the
@@ -1427,6 +1464,7 @@ export class NPC {
   update(dt) {
     // The watch house owns jailed villagers: they live a cell life there.
     if (this.dead) return;
+    this.fillHands();
     if (this.ko) { this.updateKO(dt); return; }
     if (this.arrestRun) { this.updateArrest(dt); return; }
     if (this.warrant) { this.updateWarrant(dt); return; }
@@ -1493,6 +1531,7 @@ export class NPC {
       this.timer += dt;
       this.moving = false;
       this.curSpeed = 0;
+      if (this.atStation()) this.keepPlace(dt);
       this.runAction(dt);
     } else {
       // idle
@@ -1595,13 +1634,14 @@ export class NPC {
       // little marks of work: hammer sparks, flour puffs, sawdust
       const style = WORK_STYLE[this.role] || 'hand';
       this.workBeat = (this.workBeat || 0) + dt;
-      const beatEvery = style === 'hammer' ? 0.56 : style === 'knead' ? 0.75 : 1.25;
-      if (this.workBeat > beatEvery) {
+      const beatEvery = style === 'knead' ? 0.75 : 1.25;
+      if (style === 'hammer' ? this.model.blow : this.workBeat > beatEvery) {
         this.workBeat = 0;
         const yaw = this.root.rotation.y;
         const fx = Math.sin(yaw), fz = Math.cos(yaw);
         const col = style === 'hammer' ? 0xffc080 : style === 'knead' ? 0xf2e8d4 : 0xd8c8a8;
-        this.game.hitSpark(new THREE.Vector3(this.pos.x + fx * 0.95, this.pos.y + 1.05, this.pos.z + fz * 0.95), col, style === 'hammer' ? 3 : 2);
+        const reach = this.atStation() ? 0.6 : 0.95;
+        this.game.hitSpark(new THREE.Vector3(this.pos.x + fx * reach, this.pos.y + 1, this.pos.z + fz * reach), col, style === 'hammer' ? 3 : 2);
       }
       if (!this.workDoneAt) this.workDoneAt = rand(22, 34);
       if (this.timer > this.workDoneAt) {

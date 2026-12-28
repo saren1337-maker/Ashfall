@@ -60,7 +60,7 @@ export function createHumanoid(cfg = {}) {
 
   const belt = new THREE.Mesh(ringGeo(0.162 * build, 0.022, 8, 24), M.belt);
   belt.rotation.x = Math.PI / 2;
-  belt.scale.z = 0.72;
+  belt.scale.y = 0.72; // the ring lies flat: its own y is the depth of the body
   belt.position.y = 0.10;
   hips.add(belt);
 
@@ -201,6 +201,8 @@ export function createHumanoid(cfg = {}) {
   }
 
   /* ---------------------------------------------------------- arms */
+  // People face +z, so their own left is +x. Turning a joint by a negative x swings it forward:
+  // elbows bend with a negative angle, knees with a positive one.
   function makeArm(side) {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.222 * build, 0.44, 0);
@@ -222,17 +224,17 @@ export function createHumanoid(cfg = {}) {
     hand.position.y = -0.265;
     elbow.add(hand);
 
-    // rolled sleeve at the elbow
-    const cuff = new THREE.Mesh(ringGeo(0.055, 0.014, 6, 14), M.shirt);
+    // rolled sleeve: the end of the shirt, just above the elbow
+    const cuff = new THREE.Mesh(ringGeo(0.05, 0.014, 6, 14), M.shirt);
     cuff.rotation.x = Math.PI / 2;
-    cuff.position.y = -0.265;
-    elbow.add(cuff);
+    cuff.position.y = -0.24;
+    shoulder.add(cuff);
 
     shoulder.rotation.z = side * 0.1;
     return { shoulder, elbow, hand, fore, upper };
   }
-  const armL = makeArm(-1);
-  const armR = makeArm(1);
+  const armL = makeArm(1);
+  const armR = makeArm(-1);
 
   /* ---------------------------------------------------------- legs */
   function makeLeg(side) {
@@ -263,8 +265,8 @@ export function createHumanoid(cfg = {}) {
 
     return { hip, knee, boot, thigh, shin };
   }
-  const legL = makeLeg(-1);
-  const legR = makeLeg(1);
+  const legL = makeLeg(1);
+  const legR = makeLeg(-1);
 
   /* ---------------------------------------------------------- outfit extras */
   if (cfg.apron) {
@@ -298,6 +300,7 @@ export function createHumanoid(cfg = {}) {
   let lean = 0;
   let crouch = 0;
   let headYaw = 0;
+  let struck = false;
   let last = null; // what this person was doing when nobody was looking
 
   const api = {
@@ -305,8 +308,10 @@ export function createHumanoid(cfg = {}) {
     rig,
     parts: { body, hips, head, chest, armL, armR, legL, legR },
     phase: 0,
+    blow: false, // true for one frame when the smith's hammer comes down
     update(dt, st = {}) {
       last = st;
+      api.blow = false;
       if (!rig.awake) { t += dt; return; }
       const action = st.action || 'idle';
       const speed = st.speed || 0;
@@ -329,6 +334,10 @@ export function createHumanoid(cfg = {}) {
       hips.position.y = 0.94 - crouch * 0.15;
 
       const breath = Math.sin(t * 1.7) * 0.012;
+      // forearms turn in a little, and more when both hands share one job
+      const inward = action === 'work' ? 0.42 : 0.1;
+      armL.elbow.rotation.z = -inward;
+      armR.elbow.rotation.z = inward;
 
       if (moving) {
         const amp = clamp(speed / 4.2, 0.3, 1);
@@ -343,8 +352,8 @@ export function createHumanoid(cfg = {}) {
 
         armL.shoulder.rotation.x = sw2 * 0.6 * amp;
         armR.shoulder.rotation.x = sw * 0.6 * amp;
-        armL.elbow.rotation.x = 0.3 + 0.25 * amp;
-        armR.elbow.rotation.x = 0.3 + 0.25 * amp;
+        armL.elbow.rotation.x = -0.3 - 0.25 * amp;
+        armR.elbow.rotation.x = -0.3 - 0.25 * amp;
         armL.shoulder.rotation.z = 0.1;
         armR.shoulder.rotation.z = -0.1;
 
@@ -362,8 +371,8 @@ export function createHumanoid(cfg = {}) {
 
         armL.shoulder.rotation.x = lerp(armL.shoulder.rotation.x, 0, dt * 6);
         armR.shoulder.rotation.x = lerp(armR.shoulder.rotation.x, 0, dt * 6);
-        armL.elbow.rotation.x = lerp(armL.elbow.rotation.x, 0.16, dt * 6);
-        armR.elbow.rotation.x = lerp(armR.elbow.rotation.x, 0.16, dt * 6);
+        armL.elbow.rotation.x = lerp(armL.elbow.rotation.x, -0.16, dt * 6);
+        armR.elbow.rotation.x = lerp(armR.elbow.rotation.x, -0.16, dt * 6);
         armL.shoulder.rotation.z = 0.1 + Math.sin(t * 1.3) * 0.015;
         armR.shoulder.rotation.z = -0.1 - Math.sin(t * 1.3) * 0.015;
         chest.scale.y = 1 + breath;
@@ -375,12 +384,14 @@ export function createHumanoid(cfg = {}) {
         const style = st.workStyle || 'hand';
         if (style === 'hammer') {
           const w = Math.sin(t * 5.6);
-          const hit = Math.max(0, -w);
-          armR.shoulder.rotation.x = -1.05 + w * 1.15;
-          armR.elbow.rotation.x = 0.72 - w * 0.62;
+          const hit = Math.max(0, w);
+          api.blow = hit > 0.9 && !struck;
+          struck = hit > 0.9;
+          armR.shoulder.rotation.x = -1.1 + w * 0.65;
+          armR.elbow.rotation.x = -1.02 + w * 0.42;
           armR.shoulder.rotation.z = -0.22;
-          armL.shoulder.rotation.x = -0.74;
-          armL.elbow.rotation.x = 0.95;
+          armL.shoulder.rotation.x = -0.35;
+          armL.elbow.rotation.x = -0.8;
           armL.shoulder.rotation.z = 0.24;
           hips.rotation.x = 0.14;
           body.position.y -= hit * 0.035;
@@ -388,10 +399,10 @@ export function createHumanoid(cfg = {}) {
         } else if (style === 'knead') {
           const k = Math.sin(t * 4.2);
           const push = Math.max(0, k);
-          armR.shoulder.rotation.x = -1.02 + k * 0.34;
-          armR.elbow.rotation.x = 0.95 - k * 0.45;
-          armL.shoulder.rotation.x = -1.02 - k * 0.34;
-          armL.elbow.rotation.x = 0.95 + k * 0.45;
+          armR.shoulder.rotation.x = -0.65 - k * 0.35;
+          armR.elbow.rotation.x = -0.7 + k * 0.6;
+          armL.shoulder.rotation.x = -0.65 + k * 0.35;
+          armL.elbow.rotation.x = -0.7 - k * 0.6;
           armR.shoulder.rotation.z = -0.18;
           armL.shoulder.rotation.z = 0.18;
           hips.rotation.x = 0.2 + push * 0.06;
@@ -399,104 +410,106 @@ export function createHumanoid(cfg = {}) {
           head.rotation.x = 0.42;
         } else if (style === 'serve') {
           const s = Math.sin(t * 2.8);
-          armR.shoulder.rotation.x = -1.0 + s * 0.55;
-          armR.elbow.rotation.x = 0.72 + Math.cos(t * 2.8) * 0.3;
+          const c = Math.cos(t * 2.8) * 0.3;
+          armR.shoulder.rotation.x = -0.28 + s * 0.55 + c;
+          armR.elbow.rotation.x = -0.72 - c;
           armR.shoulder.rotation.z = -0.3;
-          armL.shoulder.rotation.x = -0.55 - s * 0.22;
-          armL.elbow.rotation.x = 0.85;
+          armL.shoulder.rotation.x = 0.1 - s * 0.22;
+          armL.elbow.rotation.x = -0.85;
           armL.shoulder.rotation.z = 0.22;
           hips.rotation.x = 0.06;
           head.rotation.x = 0.12;
           head.rotation.y = s * 0.28;
         } else if (style === 'write') {
-          armR.shoulder.rotation.x = -0.86 + Math.sin(t * 7.5) * 0.1;
-          armR.elbow.rotation.x = 0.92 + Math.cos(t * 7.5) * 0.09;
+          const c = Math.cos(t * 7.5) * 0.09;
+          armR.shoulder.rotation.x = -0.62 + Math.sin(t * 7.5) * 0.04 + c * 0.5;
+          armR.elbow.rotation.x = -0.6 - c;
           armR.shoulder.rotation.z = -0.34;
-          armL.shoulder.rotation.x = -0.82;
-          armL.elbow.rotation.x = 0.95;
+          armL.shoulder.rotation.x = -0.6;
+          armL.elbow.rotation.x = -0.6;
           armL.shoulder.rotation.z = 0.26;
           hips.rotation.x = 0.2;
           head.rotation.x = 0.42 + Math.sin(t * 1.2) * 0.03;
         } else if (style === 'trade') {
           const s = Math.sin(t * 3.0);
-          armR.shoulder.rotation.x = -1.15 + s * 0.35;
-          armR.elbow.rotation.x = 0.55 + s * 0.25;
+          armR.shoulder.rotation.x = -0.6 + s * 0.6;
+          armR.elbow.rotation.x = -0.55 - s * 0.25;
           armR.shoulder.rotation.z = -0.38;
-          armL.shoulder.rotation.x = -0.55 - s * 0.3;
-          armL.elbow.rotation.x = 0.95;
+          armL.shoulder.rotation.x = 0.1 - s * 0.3;
+          armL.elbow.rotation.x = -0.95;
           armL.shoulder.rotation.z = 0.2;
           hips.rotation.x = 0.08;
           head.rotation.x = 0.14;
           head.rotation.y = Math.sin(t * 1.1) * 0.36;
         } else if (style === 'hoe') {
           const w = Math.sin(t * 3.2);
-          const dig = Math.max(0, -w);
-          armR.shoulder.rotation.x = -1.3 + w * 1.05;
-          armR.elbow.rotation.x = 0.55 - w * 0.4;
+          const dig = Math.max(0, w);
+          armR.shoulder.rotation.x = -1.08 + w * 0.62;
+          armR.elbow.rotation.x = -0.68 + w * 0.32;
           armR.shoulder.rotation.z = -0.16;
-          armL.shoulder.rotation.x = -1.12 + w * 0.95;
-          armL.elbow.rotation.x = 0.62 - w * 0.4;
+          armL.shoulder.rotation.x = -1.08 + w * 0.47;
+          armL.elbow.rotation.x = -0.75 + w * 0.35;
           armL.shoulder.rotation.z = 0.16;
           hips.rotation.x = 0.24 + dig * 0.16;
           body.position.y -= dig * 0.05;
           head.rotation.x = 0.4;
         } else if (style === 'weave') {
           const s = Math.sin(t * 4.6);
-          armR.shoulder.rotation.x = -1.05 + s * 0.3;
-          armR.elbow.rotation.x = 0.7 - s * 0.35;
-          armR.shoulder.rotation.z = -0.28;
-          armL.shoulder.rotation.x = -1.05 - s * 0.3;
-          armL.elbow.rotation.x = 0.7 + s * 0.35;
-          armL.shoulder.rotation.z = 0.28;
+          armR.shoulder.rotation.x = -0.72 - s * 0.05;
+          armR.elbow.rotation.x = -1.0 + s * 0.2;
+          armR.shoulder.rotation.z = -0.22 + s * 0.2;
+          armL.shoulder.rotation.x = -0.72 + s * 0.05;
+          armL.elbow.rotation.x = -1.0 - s * 0.2;
+          armL.shoulder.rotation.z = 0.22 + s * 0.2;
           hips.rotation.x = 0.12;
           body.position.y -= Math.abs(s) * 0.02;
           head.rotation.x = 0.26;
         } else if (style === 'strum') {
           const s = Math.sin(t * 7.5);
-          armR.shoulder.rotation.x = -0.95 + s * 0.22;
-          armR.elbow.rotation.x = 0.85 + s * 0.18;
+          armR.shoulder.rotation.x = -0.1 + s * 0.1;
+          armR.elbow.rotation.x = -1.0 - s * 0.18;
           armR.shoulder.rotation.z = -0.3;
-          armL.shoulder.rotation.x = -1.1;
-          armL.elbow.rotation.x = 0.95;
+          armL.shoulder.rotation.x = -0.3;
+          armL.elbow.rotation.x = -1.25;
           armL.shoulder.rotation.z = 0.55;
           hips.rotation.x = 0.05;
           head.rotation.x = 0.08;
           head.rotation.y = Math.sin(t * 1.3) * 0.2;
         } else {
           const w = Math.sin(t * 5.2);
-          armR.shoulder.rotation.x = -0.45 - w * 0.6;
-          armR.elbow.rotation.x = 0.5 + w * 0.4;
-          armL.shoulder.rotation.x = -0.3 - Math.abs(w) * 0.15;
-          armL.elbow.rotation.x = 0.6;
+          armR.shoulder.rotation.x = -0.25 - w * 0.25;
+          armR.elbow.rotation.x = -0.75 - w * 0.4;
+          armL.shoulder.rotation.x = -0.15 - Math.abs(w) * 0.1;
+          armL.elbow.rotation.x = -0.8;
           armR.shoulder.rotation.z = -0.25;
           hips.rotation.x = 0.1;
           head.rotation.x = 0.3;
         }
       } else if (action === 'caught') {
         // hands held up while the watch marches them to the cells
-        armR.shoulder.rotation.x = -2.45;
-        armR.shoulder.rotation.z = -0.45;
-        armR.elbow.rotation.x = 1.95;
-        armL.shoulder.rotation.x = -2.45;
-        armL.shoulder.rotation.z = 0.45;
-        armL.elbow.rotation.x = 1.95;
+        armR.shoulder.rotation.x = -2.5;
+        armR.shoulder.rotation.z = -0.4;
+        armR.elbow.rotation.x = -0.5;
+        armL.shoulder.rotation.x = -2.5;
+        armL.shoulder.rotation.z = 0.4;
+        armL.elbow.rotation.x = -0.5;
         head.rotation.x = 0.2;
       } else if (action === 'loot') {
         const r = Math.sin(t * 6.4);
         hips.rotation.x = 0.58;
         body.position.y -= 0.12;
         head.rotation.x = 0.48;
-        armR.shoulder.rotation.x = -1.28 + r * 0.32;
-        armR.elbow.rotation.x = 0.45;
+        armR.shoulder.rotation.x = -0.83 + r * 0.32;
+        armR.elbow.rotation.x = -0.45;
         armR.shoulder.rotation.z = -0.2;
-        armL.shoulder.rotation.x = -1.08 - r * 0.32;
-        armL.elbow.rotation.x = 0.5;
+        armL.shoulder.rotation.x = -0.58 - r * 0.32;
+        armL.elbow.rotation.x = -0.5;
         armL.shoulder.rotation.z = 0.2;
       } else if (action === 'gather') {
-        armR.shoulder.rotation.x = -1.15 + Math.sin(t * 3) * 0.25;
-        armR.elbow.rotation.x = 0.55;
-        armL.shoulder.rotation.x = -0.9 + Math.cos(t * 3) * 0.2;
-        armL.elbow.rotation.x = 0.6;
+        armR.shoulder.rotation.x = -0.6 + Math.sin(t * 3) * 0.25;
+        armR.elbow.rotation.x = -0.55;
+        armL.shoulder.rotation.x = -0.3 + Math.cos(t * 3) * 0.2;
+        armL.elbow.rotation.x = -0.6;
         armR.shoulder.rotation.z = -0.2;
         armL.shoulder.rotation.z = 0.18;
         head.rotation.x = 0.5;
@@ -506,28 +519,28 @@ export function createHumanoid(cfg = {}) {
         legL.knee.rotation.x = 1.4;
         legR.knee.rotation.x = 1.4;
         body.position.y = -0.36;
-        armL.shoulder.rotation.x = -0.15;
-        armR.shoulder.rotation.x = -0.15;
-        armL.elbow.rotation.x = 0.75;
-        armR.elbow.rotation.x = 0.75;
+        armL.shoulder.rotation.x = -0.3;
+        armR.shoulder.rotation.x = -0.3;
+        armL.elbow.rotation.x = -0.75;
+        armR.elbow.rotation.x = -0.75;
       } else if (action === 'talk') {
         const g = Math.sin(t * 3.4);
-        armR.shoulder.rotation.x = -0.55 + g * 0.18;
-        armR.elbow.rotation.x = 0.8 + g * 0.15;
-        armL.shoulder.rotation.x = -0.2 + g * 0.1;
-        armL.elbow.rotation.x = 0.5;
+        armR.shoulder.rotation.x = -0.3 + g * 0.18;
+        armR.elbow.rotation.x = -0.85 - g * 0.15;
+        armL.shoulder.rotation.x = -0.1 + g * 0.1;
+        armL.elbow.rotation.x = -0.5;
         head.rotation.x = Math.sin(t * 2.2) * 0.05;
       } else if (action === 'attack') {
         // st.swing runs 0 -> 1 over one swing: wind up, strike, recover
         const s = clamp(st.swing === undefined ? 0 : st.swing, 0, 1);
         const wind = s < 0.34 ? s / 0.34 : Math.max(0, 1 - (s - 0.34) / 0.2);
         const k = s >= 0.34 ? Math.min(1, (s - 0.34) / 0.24) * (1 - Math.max(0, (s - 0.62) / 0.38)) : 0;
-        armR.shoulder.rotation.x = -2.0 * wind + 2.2 * k;
+        armR.shoulder.rotation.x = -0.1 - 2.0 * wind - 0.55 * k;
         armR.shoulder.rotation.z = -0.12 - 0.45 * wind + 0.3 * k;
-        armR.elbow.rotation.x = 0.16 + 1.05 * wind - 1.0 * k;
+        armR.elbow.rotation.x = -0.16 - 1.05 * wind - 0.1 * k;
         armL.shoulder.rotation.x = -0.55 * wind + 0.35 * k;
         armL.shoulder.rotation.z = 0.3 * wind;
-        armL.elbow.rotation.x = 0.35 + 0.4 * wind;
+        armL.elbow.rotation.x = -0.35 - 0.4 * wind;
         hips.rotation.y = -0.5 * wind + 0.95 * k;
         hips.rotation.x = 0.08 + 0.22 * k;
         body.position.y -= 0.05 * k;
@@ -566,6 +579,26 @@ export function createSword(material) {
   const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), material);
   pommel.position.y = -0.19;
   g.add(blade, tip, guard, grip, pommel);
+  return bakeGroup(g);
+}
+
+const GRIP = 0.1; // from the guard down to the middle of the grip
+/** Put a sword or dagger in the right hand: the fist round the grip, the blade forward and down. */
+export function holdWeapon(model, weapon) {
+  weapon.rotation.set(Math.PI - 0.72, 0, 0.22);
+  weapon.position.set(0, GRIP * weapon.scale.y, 0).applyEuler(weapon.rotation);
+  weapon.position.y -= 0.27;
+  model.parts.armR.elbow.add(weapon);
+}
+
+/** The smith's hammer, held the same way as a sword. */
+export function createHammer() {
+  const g = new THREE.Group();
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.42, 8), mat({ color: '#7a5a34', roughness: 0.9 }));
+  grip.position.y = 0.03;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.08, 0.18), mat({ color: '#4a4c50', metalness: 0.7, roughness: 0.4 }));
+  head.position.y = 0.23;
+  g.add(grip, head);
   return bakeGroup(g);
 }
 

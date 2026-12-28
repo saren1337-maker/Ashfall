@@ -49,28 +49,38 @@ export function shadowType() {
 /* ------------------------------------------------------------- texture array */
 const LAYER = 256;
 const layerOf = new Map([['', 0]]);   // texture source -> layer; layer 0 is plain white
-const layerImages = [null];
+const layers = [null];
 
 /** Give a small repeating texture its own layer, so baked meshes can use it. */
 export function registerLayer(texture) {
   const id = texture.source.uuid;
   if (!layerOf.has(id)) {
-    layerOf.set(id, layerImages.length);
-    layerImages.push(texture.image);
+    layerOf.set(id, layers.length);
+    layers.push(texture);
   }
   return layerOf.get(id);
 }
 
+/* early.js sends plain pixels, and those cannot be drawn at another size. */
+function asCanvas(image) {
+  if (!(image instanceof ImageData)) return image;
+  const c = document.createElement('canvas');
+  c.width = image.width;
+  c.height = image.height;
+  c.getContext('2d', { willReadFrequently: true }).putImageData(image, 0, 0);
+  return c;
+}
+
 /** Pack every registered texture into one array. Call this when the world is built. */
 export function buildTextureArray() {
-  const n = layerImages.length;
+  const n = layers.length;
   const data = new Uint8Array(LAYER * LAYER * 4 * n).fill(255);
   const c = document.createElement('canvas');
   c.width = c.height = LAYER;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.setTransform(1, 0, 0, -1, 0, LAYER); // canvas rows run down, texture rows run up
   for (let i = 1; i < n; i++) {
-    g.drawImage(layerImages[i], 0, 0, LAYER, LAYER);
+    g.drawImage(asCanvas(layers[i].image), 0, 0, LAYER, LAYER);
     data.set(g.getImageData(0, 0, LAYER, LAYER).data, i * LAYER * LAYER * 4);
   }
   const t = new THREE.DataArrayTexture(data, LAYER, LAYER, n);
@@ -139,6 +149,12 @@ function staticMaterial() {
   return staticMat;
 }
 
+/* What only casts a shadow is never seen, so it wears a paint whose shader is there anyway. */
+let shadowMat = null;
+function shadowMaterial() {
+  return shadowMat || (shadowMat = litMaterial({ vertexColors: false }));
+}
+
 /* Every vertex of a rig hangs on exactly one bone, so one matrix fetch does the job of four. */
 function patchBones(src) {
   return src
@@ -188,6 +204,55 @@ function rigDepthMaterial() {
 let instDepth = null;
 function instanceDepthMaterial() {
   return instDepth || (instDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
+}
+
+/**
+ * Ask for the shaders before the things that need them exist. The graphics driver then builds
+ * them by itself while the town goes up. One left out here still works: it is built later, and
+ * the first frame has to wait for it. Call this once the sky and the lights are in the scene.
+ */
+export function warmShaders(renderer, scene, camera, mat) {
+  renderer.capabilities.getMaxAnisotropy(); // a question to the driver: later it would wait behind the shaders
+  const map = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const transparent = true;
+  const plain = new THREE.BufferGeometry();
+  const baked = new THREE.BufferGeometry(); // mergeItems gives its colours an alpha
+  baked.setAttribute('color', new THREE.BufferAttribute(new Uint16Array(4), 4, true));
+  const one = (m, geo = plain) => new THREE.Mesh(geo, m);
+  const body = (m) => new THREE.SkinnedMesh(baked, m);
+  const many = (m, tint) => {
+    const o = new THREE.InstancedMesh(plain, m, 1);
+    if (tint) o.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
+    return o;
+  };
+  const basic = (o) => new THREE.MeshBasicMaterial(o);
+  const ask = (...things) => {
+    const g = new THREE.Group().add(...things);
+    scene.add(g);
+    renderer.compile(scene, camera);
+    scene.remove(g);
+  };
+  ask(
+    one(staticMaterial(), baked), body(sharedRigMaterial(false)), body(sharedRigMaterial(true)),
+    one(mat()), one(mat({ transparent })), one(mat({ map, vertexColors: true })),
+    many(mat({ map })), many(mat(), true), many(mat({ side: THREE.DoubleSide }), true),
+    one(basic({ map })), one(basic({ transparent }))
+  );
+
+  // The shadow pass draws the back of things, without fog, into a picture of its own.
+  const depth = (o) => new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide, ...o });
+  const rig = rigDepthMaterial();
+  rig.side = THREE.BackSide;
+  const { fog } = scene;
+  const target = new THREE.WebGLRenderTarget(1, 1);
+  scene.fog = null;
+  renderer.setRenderTarget(target);
+  renderer.compile(new THREE.Group().add(one(depth()), body(rig), many(depth({ map })), many(depth(), true)), camera, scene);
+  renderer.setRenderTarget(null);
+  scene.fog = fog;
+  target.dispose();
+  renderer.getContext().flush(); // send it all off now: the browser would keep it until the first picture
 }
 
 /* ------------------------------------------------------------- geometry merging */
@@ -361,7 +426,7 @@ export function bakeStatic(scene, root, { glow = null, cell = 64 } = {}) {
     scene.add(mesh);
     const casters = items.filter((it) => it.cast);
     if (casters.length) {
-      const sh = new THREE.Mesh(mergeItems(casters, true), staticMaterial());
+      const sh = new THREE.Mesh(mergeItems(casters, true), shadowMaterial());
       sh.castShadow = true;
       sh.layers.set(SHADOW_LAYER);
       freeze(sh);

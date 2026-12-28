@@ -4,6 +4,48 @@
 <meta charset="utf-8" />
 <title>Ashfall — A Town at the Edge</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<script>
+  /* Before anything else, the other cores get their share: the shape of the land and the painted
+     textures. See src/early.js. */
+  window.phone = matchMedia('(pointer: coarse)').matches || ('ontouchstart' in window && innerWidth < 1024);
+  window.helpers = {};
+  for (const job of ['land', 'grass', 'paint']) {
+    window.helpers[job] = new Promise((done) => {
+      setTimeout(done, 3000); // never wait for one that got stuck
+      try {
+        const w = new Worker('./src/early.js', { type: 'module' });
+        w.onmessage = (e) => { done(e.data); w.terminate(); };
+        w.onerror = () => done();
+        w.postMessage({ job, low: window.phone });
+      } catch (e) { done(); }
+    });
+  }
+</script>
+<!-- every part of the game at once: found one through another, they would arrive in a queue -->
+<link rel="modulepreload" href="./vendor/three.module.js" />
+<link rel="modulepreload" href="./src/main.js" />
+<link rel="modulepreload" href="./src/world.js" />
+<link rel="modulepreload" href="./src/lib.js" />
+<link rel="modulepreload" href="./src/math.js" />
+<link rel="modulepreload" href="./src/paint.js" />
+<link rel="modulepreload" href="./src/ground.js" />
+<link rel="modulepreload" href="./src/gfx.js" />
+<link rel="modulepreload" href="./src/paths.js" />
+<link rel="modulepreload" href="./src/player.js" />
+<link rel="modulepreload" href="./src/character.js" />
+<link rel="modulepreload" href="./src/npc.js" />
+<link rel="modulepreload" href="./src/data.js" />
+<link rel="modulepreload" href="./src/goals.js" />
+<link rel="modulepreload" href="./src/monster.js" />
+<link rel="modulepreload" href="./src/ui.js" />
+<link rel="modulepreload" href="./src/politics.js" />
+<link rel="modulepreload" href="./src/save.js" />
+<link rel="modulepreload" href="./src/chronicle.js" />
+<link rel="modulepreload" href="./src/justice.js" />
+<link rel="modulepreload" href="./src/social.js" />
+<link rel="modulepreload" href="./src/economy.js" />
+<link rel="modulepreload" href="./src/secrets.js" />
+<link rel="preload" as="image" href="./src/paper.png" />
 <style>
   /* Ashfall UI: parchment and ink, like the ledgers of an old town. */
   :root{
@@ -22,7 +64,7 @@
     --muted:#5c4930;
     --hp:#9b2e22;
     --st:#8a6418;
-    --paper-tex: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.40 0 0 0 0 0.29 0 0 0 0 0.15 0 0 0 0.10 0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E");
+    --paper-tex: url("./src/paper.png");
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden;background:#120d08;color:var(--text);
@@ -227,14 +269,19 @@
   /* ---------------------------------------------------------- touch controls */
   #touch{position:fixed;inset:0;z-index:6;display:none;pointer-events:none;touch-action:none}
   #touch.on{display:block}
-  #lookZone{position:absolute;inset:0;pointer-events:auto;touch-action:none}
-  #stickZone{position:absolute;left:0;bottom:0;width:48%;height:56%;pointer-events:auto;touch-action:none}
-  #stickBase{position:absolute;left:22px;bottom:24px;width:132px;height:132px;border-radius:50%;
+  /* two halves: the left thumb walks, the right thumb looks */
+  #stickZone,#lookZone{position:absolute;top:0;bottom:0;width:50%;pointer-events:auto;touch-action:none}
+  #stickZone{left:0}
+  #lookZone{right:0}
+  /* the ring shows only while the left thumb is down, centred where it landed */
+  #stickBase{position:absolute;left:0;top:0;width:132px;height:132px;margin:-66px 0 0 -66px;border-radius:50%;
+    opacity:0;pointer-events:none;transition:opacity .12s ease;will-change:transform;
     background:radial-gradient(circle at 50% 45%,rgba(233,219,184,.38),rgba(40,28,16,.55));
     border:1.5px solid rgba(214,191,146,.75);box-shadow:0 8px 24px rgba(0,0,0,.45)}
   #stickKnob{position:absolute;left:50%;top:50%;width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;
     background:radial-gradient(circle at 40% 35%,#f0dfb8,#b8935a);border:1px solid #6b4a22;
-    box-shadow:0 4px 12px rgba(0,0,0,.5);transition:transform .06s linear}
+    box-shadow:0 4px 12px rgba(0,0,0,.5);will-change:transform}
+  #stickBase.on{opacity:1}
   #touchButtons{position:absolute;right:244px;bottom:20px;width:196px;height:196px;pointer-events:none}
   .tbtn{position:absolute;pointer-events:auto;border-radius:50%;
     background-color:rgba(233,219,184,.88);background-image:var(--paper-tex),linear-gradient(180deg,#efe2c2,#d8c498);
@@ -380,13 +427,13 @@
     #touchTop{left:50%;right:auto;top:6px;transform:translateX(-50%);flex-direction:row;gap:6px}
     #touchTop .tbtn{width:40px;height:40px;font-size:15px}
     #touchButtons{right:8px;bottom:8px}
-    #stickBase{left:14px;bottom:14px}
     #prompt{left:50%;bottom:16px;top:auto;max-width:42vw;font-size:11.5px;padding:6px 12px}
   }
 </style>
 </head>
 <body>
-<canvas id="scene"></canvas>
+<!-- hidden until there is something to see: showing an empty picture waits for the graphics chip -->
+<canvas id="scene" style="display:none"></canvas>
 
 <div id="hud">
   <div id="vignette"></div>
@@ -498,7 +545,7 @@
       <div><kbd>Esc</kbd><span>Free the mouse</span></div>
     </div>
     <p id="touchNote">
-      <b>Touch controls:</b> the round stick on the left moves you. Drag anywhere on the right side to look around.
+      <b>Touch controls:</b> drag anywhere on the left half of the screen to walk. Drag anywhere on the right half to look around.
       The big red seal button swings your sword. <b>E</b> talks, gathers and uses. The arrow jumps, <b>»</b> sprints.
       The bag button opens your pack. Turn the phone sideways for the best view.
     </p>
@@ -511,6 +558,27 @@
   </div>
 </div>
 
+<script>
+  /* The start screen works from its first picture, before the game has loaded. Continue is there at
+     once, as it read last time, so that no button moves under a finger, and an early tap is kept. */
+  (() => {
+    const go = document.getElementById('continueBtn');
+    let label = null;
+    try { label = localStorage.getItem('ashfall.continue'); } catch (e) { /* no storage, no saves */ }
+    if (label) { go.textContent = label; go.classList.remove('hidden'); }
+    for (const btn of document.querySelectorAll('.startButtons .btn')) {
+      btn.addEventListener('click', () => {
+        if (window.game) window.game.choose(btn.id);
+        else if (!window.early) { window.early = btn.id; btn.textContent = 'Opening the town…'; }
+      });
+    }
+    // Opening the graphics chip takes a while. Do it now, while the scripts are still on their way:
+    // the renderer asks for the same canvas later and gets this one.
+    document.getElementById('scene').getContext('webgl2', {
+      alpha: true, stencil: false, antialias: !window.phone, powerPreference: 'high-performance'
+    });
+  })();
+</script>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
