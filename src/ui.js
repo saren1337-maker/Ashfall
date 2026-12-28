@@ -545,14 +545,14 @@ export class UI {
         <div class="prog"><i style="width:${pct}%"></i></div>
       </div>
       <div class="sect">Alignment</div>
-      <div class="row"><div class="left" style="flex:1"><div>
+      <div class="row"><div class="left"><div class="fill">
         <div class="nm">${js.label} <span style="color:#8d8677;font-weight:400">${js.score}</span></div>
         <div class="prog"><i style="width:${(js.score + 100) / 2}%;background:${js.score < 0 ? '#c07a68' : '#a8c08a'}"></i></div>
         ${js.case ? `<div class="sub" style="margin-top:4px">${js.case.state === 'open' ? 'The watch is asking about their death' : 'Case ' + js.case.state}</div>` : ''}
         ${js.accusedIn ? `<div class="sub" style="margin-top:4px">Awaiting trial for ${js.accusedIn.crime}</div>` : ''}
       </div></div></div>
       <div class="sect">Between you and ${npc.name.split(' ')[0]}</div>
-      <div class="row"><div class="left"><div><div class="nm">${label[0].toUpperCase() + label.slice(1)}</div>
+      <div class="row"><div class="left"><div class="fill"><div class="nm">${label[0].toUpperCase() + label.slice(1)}</div>
         <div class="sub">Opinion ${r.aff > 0 ? '+' : ''}${r.aff} · affection ${r.love}</div>
         <div class="prog"><i style="width:${affBar}%"></i></div>
         <div class="prog" style="margin-top:3px"><i style="width:${loveBar}%;background:#c98a9a"></i></div>
@@ -607,10 +607,12 @@ export class UI {
         <div class="nm">${p.vacancy.steward} is acting steward</div>
         <div class="sub" style="margin-top:4px">The watch looks the other way, rumors fly, and the snap election comes on Day ${p.vacancy.until}.</div></div>`;
     }
-    html += `<div class="row"><div class="left" style="flex:1"><div><div class="nm">Mayor approval</div>
+    // green, orange or red like a traffic light, dark enough to read on the paper
+    const mood = !p.hasMayor ? 'var(--muted)' : p.approval < p.approvalThreshold ? '#a01212' : p.approval >= 58 ? '#2a6118' : '#a84a00';
+    html += `<div class="row"><div class="left"><div class="fill"><div class="nm">Mayor approval</div>
       <div class="sub">${p.hasMayor ? p.approvalMood : 'No mayor holds the seal.'}</div>
-      <div class="prog"><i style="width:${p.hasMayor ? p.approval : 0}%;background:${p.approval < p.approvalThreshold ? '#c07a68' : p.approval >= 58 ? '#a8c08a' : '#c9a86a'}"></i></div></div></div>
-      <span class="val" style="color:${p.hasMayor && p.approval < p.approvalThreshold ? '#c07a68' : '#e8e2d4'}">${p.hasMayor ? p.approval + '%' : '—'}</span></div>
+      <div class="prog"><i style="width:${p.hasMayor ? p.approval : 0}%;background:${mood}"></i></div></div></div>
+      <span class="val" style="color:${mood};font-size:16px;min-width:42px;text-align:right">${p.hasMayor ? p.approval + '%' : '—'}</span></div>
       <p class="note">Approval follows laws people like, fair arrests and fines, how chest gold is spent, and kept or broken promises. Below ${p.approvalThreshold}% anyone may call a vote of no confidence.</p>`;
     if (p.scandal) {
       html += `<p class="note" style="color:#c07a68">Scandal: word has spread that ${p.scandal.amount} gold went missing from the town chest under ${p.scandal.byId === 'player' ? 'your' : 'the mayor\'s'} seal. ${p.scandal.witness} found the hole in the ledger.</p>`;
@@ -983,7 +985,7 @@ export class UI {
     const open = r.cases.filter((c) => c.state === 'open');
     if (!open.length) html += '<p class="note">No open cases. Ashfall is quiet, for now.</p>';
     for (const c of open) {
-      html += `<div class="row"><div class="left"><div><div class="nm">${c.victim}</div>
+      html += `<div class="row"><div class="left"><div class="fill"><div class="nm">${c.victim}</div>
         <div class="sub">${c.type === 'theft' ? 'theft' : 'murder'} · ${c.detective} · ${Math.min(c.progress, c.needed)} / ${c.needed} leads</div>
         <div class="prog"><i style="width:${Math.min(100, (c.progress / c.needed) * 100)}%"></i></div></div></div>
         <button class="btn" data-act="case" data-id="${c.id}">Read</button></div>`;
@@ -1048,7 +1050,7 @@ export class UI {
     let html = `<p class="note">The town hall is full. The mayor sits beneath the seal, the watch stands to one side, and the gallery leans in.</p>
       <div class="row"><div class="left"><div><div class="nm">${accusedName}</div>
         <div class="sub">charged with ${t.crime}</div></div></div><span class="val">${state}</span></div>
-      <div class="row"><div class="left" style="flex:1"><div>
+      <div class="row"><div class="left"><div class="fill">
         <div class="nm" style="font-size:12px">Prosecution ${ev}</div>
         <div class="prog"><i style="width:${ev}%;background:#c07a68"></i></div>
         <div class="nm" style="font-size:12px;margin-top:6px">Defence ${df}</div>
@@ -1083,10 +1085,10 @@ export class UI {
       const bar = clamp((e.aff + 100) / 200, 0, 1) * 100;
       const color = e.status === 'rival' ? '#c07a68' : (e.status === 'spouse' || e.status === 'lover') ? '#d99a9a' : '#a8c08a';
       const extra = [e.spouse ? `married to ${e.spouse}` : '', e.children.length ? `${e.children.length} children` : ''].filter(Boolean).join(' · ');
-      html += `<div class="row"><div class="left"><div><div class="nm">${e.npc.name}</div>
+      html += `<div class="row"><div class="left"><div class="fill"><div class="nm">${e.npc.name}</div>
         <div class="sub">${e.status} · opinion ${e.aff > 0 ? '+' : ''}${e.aff}${extra ? ' · ' + extra : ''}</div>
         <div class="prog"><i style="width:${bar}%;background:${color}"></i></div></div></div>
-        <span class="val">${e.npc.role}</span></div>`;
+        <span class="val" style="min-width:84px;text-align:right">${e.npc.role}</span></div>`;
     }
     html += `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn wide" data-act="hall">Town hall</button></div>`;
     return html;
@@ -1277,7 +1279,7 @@ export class UI {
       </div>
       ${done.length ? `<p class="note">Earlier goals: ${done.join(' · ')}</p>` : ''}
       <div class="sect">Alignment</div>
-      <div class="row"><div class="left" style="flex:1"><div>
+      <div class="row"><div class="left"><div class="fill">
         <div class="nm">${js.label} <span style="color:#8d8677;font-weight:400">${js.score}</span></div>
         <div class="prog"><i style="width:${(js.score + 100) / 2}%;background:${js.score < 0 ? '#c07a68' : '#a8c08a'}"></i></div>
         ${js.case ? `<div class="sub" style="margin-top:4px">${js.case.state === 'open' ? 'The watch is asking about their death' : 'Case ' + js.case.state}</div>` : ''}
@@ -1290,8 +1292,8 @@ export class UI {
       </div>
       <p class="note">Violence is a crime. Someone may see, and the watch will come.</p>`}
       <div class="sect">Personality</div>
-      ${traits.map(([n, v]) => `<div class="row"><div class="left" style="flex:1"><div class="nm" style="font-size:13px">${n} <span style="color:#8d8677;font-weight:400">${Math.round(v * 100)}</span></div>
-        <div class="prog"><i style="width:${Math.round(v * 100)}%"></i></div></div></div>`).join('')}
+      ${traits.map(([n, v]) => `<div class="row"><div class="left"><div class="fill"><div class="nm" style="font-size:13px">${n} <span style="color:#8d8677;font-weight:400">${Math.round(v * 100)}</span></div>
+        <div class="prog"><i style="width:${Math.round(v * 100)}%"></i></div></div></div></div>`).join('')}
       <div class="sect">Bonds</div>
       ${bonds.length ? bonds.map((b) => `<div class="row"><div class="left"><div class="nm">${b.name} <span style="color:#8d8677;font-size:11px">${b.status}</span></div></div>
         <span class="val" style="color:${b.aff < 0 ? '#c07a68' : '#a8c08a'}">${b.aff > 0 ? '+' : ''}${b.aff}</span></div>`).join('') : '<p class="note">No close bonds yet. They keep to themselves.</p>'}
